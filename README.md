@@ -1,0 +1,18 @@
+# Godot Instinct Dev
+
+A skill package for autonomous Godot 4 game development. It guides typed GDScript 2.0 workflows, verification gates, and co-op and lighting playbooks.
+
+## Contents
+
+- `SKILL.md`: the skill's main workflow and rules.
+- `references/`: architecture, Godot pitfalls, multiplayer testing, visual QA, debugging, co-op mining, lighting, and polish guidance.
+- `scripts/`: Python tools for verification, screenshot, co-op, economy, logic, performance, audio, and lighting checks.
+- `assets/`: reusable Godot templates, shaders, and example economy data.
+
+## Install and run
+
+Copy this folder into a Godot project or a skills directory. Run the helper scripts with `python3`; run the Godot verification gates with Godot 4.3 in headless mode.
+
+## License
+
+No license has been chosen yet. All rights reserved until the author chooses one.
