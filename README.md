@@ -2,6 +2,8 @@
 
 A skill package for autonomous Godot 4 game development. It guides typed GDScript 2.0 workflows, verification gates, and co-op and lighting playbooks.
 
+Package version: **v11** (skill), with `godot_verify.py` v7.
+
 ## Contents
 
 - `SKILL.md`: the skill's main workflow and rules.
