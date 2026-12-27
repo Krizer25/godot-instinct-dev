@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-godot_verify.py (v7) - Zero-dependency Godot 4 static auditor, .tscn validator, and headless runner.
+godot_verify.py (v8) - Zero-dependency Godot 4 static auditor, .tscn validator, and headless runner.
 
 Checks a Godot 4 project for:
 1. Forbidden Godot 3.x legacy APIs (KinematicBody, Spatial, File.new(), Directory.new(), TileMap, etc.).
@@ -24,8 +24,25 @@ Checks a Godot 4 project for:
 13. [v7] Label3D Facing Guard: warns on every Label3D that does not set `double_sided = false`. Godot defaults it to
    true, which draws the text mirrored when seen from behind.
 
+v8 adds the six checks that a real build earned the hard way (see godot_visual_checks.py):
+14. Build Manifest Guard: RELEASE_HANDOVER.md must name the commit the export came from, and the named hash must
+   match git HEAD. A delivered build that predates its own fixes is a handover that drifted from its tree.
+15. Label Readability Guard: two Label3D nodes under one parent within 0.05 m of each other (glyphs collide and
+   smear), and a pixel_size whose implied on-screen glyph height falls under about 14 px at the camera's distance.
+16. Texture Scale Guard: face_length / repeat_length per visible face for every StandardMaterial3D UV scale and
+   every shader UV/triplanar scale; under 1.5 repeats reads as a flat colour wash, over 40 as obvious tiling.
+17. Missing Material Guard: a surface with no material, a StandardMaterial3D with no albedo_texture and no vertex
+   colour, or a ShaderMaterial with an unset sampler uniform. All three render as smooth flat slabs.
+18. Visual Proof Guard (--proof-shot): a crop of the fixed object must fill at least 60 percent of the frame at
+   native resolution. godot_proof_crop.py measures it, from a bbox or from the border-connected backdrop.
+19. Light Scope Guard: every light finding is labelled `[scope: scene]` or `[scope: shot-rig]`, so a capture-rig
+   preset light (energy 18, 11) is never chased as a lighting bug in the playable scene.
+20. Determinism Guard: a gate script that reads generated world state must take an explicit seed, print it, and
+   refuse to run without one. `randomize()` or no seed at all makes the gate answer differently run to run.
+
 Usage:
     python3 godot_verify.py <project_dir> [--strict] [--skip-headless] [--check-scripts] [--run-tests] [--max-lines 600]
+    python3 godot_verify.py <project_dir> --proof-shot shots/fixed_crate.png [--proof-bbox x,y,w,h]
     python3 godot_verify.py <project_dir> --strict --skip-visual-checks   # v6 behaviour only
 """
 
@@ -36,7 +53,11 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Set, Tuple
+from typing import List, Optional, Set, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import godot_proof_crop as proof_crop  # noqa: E402
+import godot_visual_checks as visual_checks  # noqa: E402
 
 LEGACY_AND_ANTIPATTERN_RULES: List[Tuple[str, str, str]] = [
     ("ERROR", r"\bKinematicBody2D\b|\bKinematicBody\b", "Godot 3.x API: use CharacterBody2D / CharacterBody3D."),
@@ -933,7 +954,7 @@ def _error_key(line: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Audit a Godot 4 project (v7): legacy APIs, broken res://, .tscn integrity, orphan .uid, God-files, RPC sender checks, UI mouse traps, Basis handedness, texture resolution, Label3D facing, parse checks, and headless checks."
+        description="Audit a Godot 4 project (v8): legacy APIs, broken res://, .tscn integrity, orphan .uid, God-files, RPC sender checks, UI mouse traps, Basis handedness, texture resolution, Label3D facing, build manifest, label readability, texture scale, missing materials, visual proof crops, light scope, gate determinism, parse checks, and headless checks."
     )
     parser.add_argument("project_dir", help="Path to Godot 4 project directory containing project.godot")
     parser.add_argument("--strict", action="store_true", help="Treat warnings as errors")
@@ -941,8 +962,21 @@ def main() -> int:
     parser.add_argument("--run-tests", action="store_true", help="Also execute res://tests/run_tests.gd via godot --headless if present")
     parser.add_argument("--check-scripts", action="store_true", help="Parse every .gd with godot --headless --check-only (needs GODOT_PATH or godot in PATH)")
     parser.add_argument("--max-lines", type=int, default=600, help="Warn if a production .gd file exceeds N lines (default: 600)")
-    parser.add_argument("--skip-visual-checks", action="store_true", help="Skip the v7 Basis handedness, texture resolution and Label3D facing checks")
+    parser.add_argument("--skip-visual-checks", action="store_true", help="Skip the v7 Basis handedness, texture resolution and Label3D facing checks, and the v8 build-manifest, label-readability, texture-scale, missing-material, light-scope and determinism checks")
+    parser.add_argument("--proof-shot", help="Screenshot of the fixed object; fails unless the object fills at least --proof-min-fill of the frame (v8 visual proof rule)")
+    parser.add_argument("--proof-bbox", help="Object box in the proof screenshot, as x,y,w,h pixels; omit to estimate from the backdrop")
+    parser.add_argument("--proof-min-fill", type=float, default=0.60, help="Minimum object coverage of a proof crop (default 0.60)")
     args = parser.parse_args()
+    args.proof_bbox_tuple = None
+    if args.proof_bbox:
+        try:
+            parts = [int(p) for p in args.proof_bbox.split(",")]
+            if len(parts) != 4:
+                raise ValueError
+            args.proof_bbox_tuple = (parts[0], parts[1], parts[2], parts[3])
+        except ValueError:
+            print(f"[ERROR] --proof-bbox must be x,y,w,h in pixels, got {args.proof_bbox!r}")
+            return 2
 
     project_root = Path(args.project_dir).resolve()
     if not (project_root / "project.godot").exists():
@@ -967,7 +1001,31 @@ def main() -> int:
         warnings.extend(scan_label3d_facing(project_root))
     errors.extend(res_errors)
 
+    v12_infos: List[str] = []
+    if not args.skip_visual_checks:
+        man_e, man_w, man_i = visual_checks.check_build_manifest(project_root)
+        lab_e, lab_w, lab_i = visual_checks.check_label_readability(project_root)
+        tex_e, tex_w, tex_i = visual_checks.check_texture_scale(project_root)
+        mat_e, mat_w, mat_i = visual_checks.check_missing_materials(project_root)
+        lit_e, lit_w, lit_i = visual_checks.check_light_scope(project_root)
+        det_e, det_w, det_i = visual_checks.check_determinism(project_root)
+        errors.extend(man_e + lab_e + tex_e + mat_e + lit_e + det_e)
+        warnings.extend(man_w + lab_w + tex_w + mat_w + lit_w + det_w)
+        v12_infos.extend(man_i + lab_i + tex_i + mat_i + lit_i + det_i)
+
     info_lines: List[str] = []
+    info_lines.extend(v12_infos)
+
+    if args.proof_shot:
+        try:
+            report = proof_crop.measure_coverage(
+                Path(args.proof_shot), args.proof_bbox_tuple, args.proof_min_fill
+            )
+            line = proof_crop.format_line(report)
+        except (OSError, proof_crop.PngError) as exc:
+            report = {"ok": False}
+            line = f"[ERROR] Visual proof crop {args.proof_shot}: {exc}"
+        (info_lines if report.get("ok") is True else errors).append(line)
     if args.check_scripts:
         godot_for_parse = os.environ.get("GODOT_PATH") or shutil.which("godot") or shutil.which("godot4")
         if not godot_for_parse:
@@ -992,7 +1050,7 @@ def main() -> int:
                 )
                 (info_lines if t_ok else errors).append(t_msg)
 
-    print(f"=== Godot 4 Verification Report (v7): {project_root.name} ===")
+    print(f"=== Godot 4 Verification Report (v8): {project_root.name} ===")
     for e in errors:
         print(e)
     for w in warnings:

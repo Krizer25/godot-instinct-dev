@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-godot_lighting_audit.py (v9) - Zero-dependency Godot 4 3D professional lighting quality auditor.
+godot_lighting_audit.py (v10) - Zero-dependency Godot 4 3D professional lighting quality auditor.
 
 Scans .tscn, .tres, .gd and .gdshader files in a Godot 4 project for amateur-lighting traps.
 Comments are ignored. Engine note: Environment.TONE_MAPPER_AGX exists only in Godot 4.4+;
@@ -10,7 +10,9 @@ Rules
   1. [WARN] Linear tonemapper (harsh white blowout).                         scenes + .gd
   2. [WARN] No cinematic tonemapper found anywhere (INFO note).              project-wide
   3. [WARN] glow_hdr_threshold < 1.0 (washed-out bloom).                     scenes + .gd
-  4. [WARN] light_energy > 8.0 (wall blowout).                                scenes + .gd
+  4. [WARN] light_energy > 8.0 (wall blowout), labelled [scope: scene].       scenes + .gd
+     A light under the shot rig is [INFO] with [scope: shot-rig]: it never lights the player, so a capture
+     preset at energy 18 is not a playable-scene finding.
   5. [WARN] Pure sterile white light_color = Color(1, 1, 1).                 scenes + .gd
   6. [WARN] More than 4 shadow-casting lights in a .tscn without distance fade.
   7. [v9 WARN] .gd sets shadow_enabled but never sets shadow_bias / shadow_normal_bias (shadow acne).
@@ -27,7 +29,17 @@ import argparse
 import re
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import godot_scene_model as sm  # noqa: E402
+
+LIGHT_NODE_TYPES = ("OmniLight3D", "SpotLight3D", "DirectionalLight3D")
+SHOT_TOKENS = {
+    "shot", "shots", "screenshot", "screenshots", "capture", "captures",
+    "photo", "photos", "photoshoot", "preset", "presets", "turntable",
+    "showcase", "render", "renders", "cinematic", "beauty",
+}
 
 GLOW_THRESH_RE = re.compile(r"glow_hdr_threshold\s*=\s*([0-9.]+)")
 LIGHT_ENERGY_RE = re.compile(r"light_energy\s*=\s*([0-9.]+)")
@@ -51,6 +63,36 @@ SHADER_ROUGH_LITERAL_RE = re.compile(r"\bROUGHNESS\s*=\s*([0-9]*\.?[0-9]+)\s*;")
 ROCK_WORDS_RE = re.compile(r"rock|stone|cave|wall|boulder|rubble|gravel|terrain")
 NOT_ROCK_RE = re.compile(r"(^|_)(ore|ores|crystal|gem|gems|metal|lamp|glass|bulb|water|vein)(_|$)")
 ROUGHNESS_FLOOR = 0.65
+
+
+def _name_tokens(name: str) -> set:
+    """Split a node name into words on separators and camelCase, so `ShotRig` gives {shot, rig}."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name)
+    return {tok.lower() for tok in re.split(r"[^A-Za-z0-9]+", spaced) if tok}
+
+
+def _scope_of(node, scene) -> Tuple[str, str]:
+    """'shot-rig' when an ancestor names a capture rig, else 'scene'. Also returns the rig path."""
+    chain = [node.name] + [a.name for a in scene.ancestors(node)]
+    for index, name in enumerate(chain):
+        if _name_tokens(name) & SHOT_TOKENS:
+            return "shot-rig", "/".join(reversed(chain[index:]))
+    return "scene", ""
+
+
+def light_scope_map(project_root: Path, path: Path, lines: List[str]) -> Dict[int, Tuple[str, str, str]]:
+    """Line number -> (scope, rig path, light node name) for every line inside a light node."""
+    scene = sm.parse_scene(path, project_root)
+    if scene is None:
+        return {}
+    starts = [i for i, line in enumerate(lines, start=1) if line.strip().startswith("[")]
+    out: Dict[int, Tuple[str, str, str]] = {}
+    for node in scene.of_type(*LIGHT_NODE_TYPES):
+        scope, rig = _scope_of(node, scene)
+        end = next((s for s in starts if s > node.line), len(lines) + 1)
+        for line_no in range(node.line, end):
+            out[line_no] = (scope, rig, node.name)
+    return out
 
 
 def strip_comment(line: str) -> str:
@@ -99,6 +141,7 @@ def audit_lighting(project_root: Path) -> Tuple[List[str], List[str], List[str]]
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         code_lines = [strip_comment(line) for line in lines]
         stem = path.stem
+        scope_by_line = light_scope_map(project_root, path, lines) if path.suffix == ".tscn" else {}
 
         shadow_light_count = 0
         has_distance_fade = "distance_fade_enabled = true" in "\n".join(code_lines)
@@ -152,19 +195,38 @@ def audit_lighting(project_root: Path) -> Tuple[List[str], List[str], List[str]]
                         f"[WARN] {rel}:{idx}: `glow_hdr_threshold = {float(gt.group(1))}` (< 1.0) blooms normal surfaces into a blurry wash. Set >= 1.15."
                     )
 
+                scope, rig, light_name = scope_by_line.get(idx, ("", "", ""))
                 le = LIGHT_ENERGY_RE.search(code)
                 if le and float(le.group(1)) > 8.0:
-                    warnings.append(
-                        f"[WARN] {rel}:{idx}: High `light_energy = {float(le.group(1))}` (> 8.0) risks blowing out nearby rock walls; prefer 1.5-4.5 with a cinematic tonemapper."
-                    )
+                    if scope == "shot-rig":
+                        notes.append(
+                            f"[INFO] {rel}:{idx} ({light_name} [scope: shot-rig, under `/{rig}`]): "
+                            f"`light_energy = {float(le.group(1))}` belongs to the capture rig, not the playable "
+                            "scene. It never lights the player, so it is not a playable-scene finding."
+                        )
+                    else:
+                        label = " [scope: scene]" if scope == "scene" else ""
+                        warnings.append(
+                            f"[WARN] {rel}:{idx}{label}: High `light_energy = {float(le.group(1))}` (> 8.0) "
+                            "risks blowing out nearby rock walls; prefer 1.5-4.5 with a cinematic tonemapper."
+                        )
 
                 if PURE_WHITE_RE.search(code):
-                    warnings.append(
-                        f"[WARN] {rel}:{idx}: Pure sterile white `light_color = Color(1, 1, 1)`. Tint lights with Kelvin warmth (e.g. 2800K warm or 5000K cool)."
-                    )
+                    if scope == "shot-rig":
+                        notes.append(
+                            f"[INFO] {rel}:{idx} ({light_name} [scope: shot-rig, under `/{rig}`]): pure white "
+                            "`light_color` on a capture-rig light. It does not light the playable scene."
+                        )
+                    else:
+                        label = " [scope: scene]" if scope == "scene" else ""
+                        warnings.append(
+                            f"[WARN] {rel}:{idx}{label}: Pure sterile white `light_color = Color(1, 1, 1)`. Tint "
+                            "lights with Kelvin warmth (e.g. 2800K warm or 5000K cool)."
+                        )
 
             if path.suffix == ".tscn" and "shadow_enabled = true" in code:
-                shadow_light_count += 1
+                if scope_by_line.get(idx, ("", "", ""))[0] != "shot-rig":
+                    shadow_light_count += 1
 
             if path.suffix == ".gd":
                 for m in ROUGH_ASSIGN_RE.finditer(code):
@@ -176,7 +238,7 @@ def audit_lighting(project_root: Path) -> Tuple[List[str], List[str], List[str]]
 
         if path.suffix == ".tscn" and shadow_light_count > 4 and not has_distance_fade:
             warnings.append(
-                f"[WARN] {rel}: {shadow_light_count} shadow-casting lights in one scene without `distance_fade_enabled = true` (co-op FPS risk)."
+                f"[WARN] {rel} [scope: scene]: {shadow_light_count} shadow-casting lights in one scene without `distance_fade_enabled = true` (co-op FPS risk)."
             )
 
         if path.suffix in (".tscn", ".tres"):
@@ -244,7 +306,7 @@ def _scan_material_sections(rel: str, stem: str, lines: List[str], warnings: Lis
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit Godot 4 project for professional 3D lighting quality (v9).")
+    parser = argparse.ArgumentParser(description="Audit Godot 4 project for professional 3D lighting quality (v10).")
     parser.add_argument("project_dir", help="Path to Godot 4 project directory")
     parser.add_argument("--strict", action="store_true", help="Exit non-zero if any warnings exist")
     args = parser.parse_args()
@@ -255,7 +317,7 @@ def main() -> int:
         return 2
 
     errors, warnings, notes = audit_lighting(project_root)
-    print(f"=== Godot 4 Professional Lighting Audit (v9): {project_root.name} ===")
+    print(f"=== Godot 4 Professional Lighting Audit (v10): {project_root.name} ===")
     for line in errors + warnings + notes:
         print(line)
     print(f"Summary: {len(errors)} error(s), {len(warnings)} warning(s), {len(notes)} info note(s).")

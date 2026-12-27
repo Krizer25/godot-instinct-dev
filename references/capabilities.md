@@ -1,4 +1,4 @@
-# Capabilities Index: godot-instinct-dev (v11)
+# Capabilities Index: godot-instinct-dev (v12)
 
 Project-specific targets: choose these for the game being built. Examples include pinning a Godot 4.x version, selecting a renderer, setting a resolution and frame-rate target for the intended hardware, choosing a co-op player cap, and setting the number of cave layers. These are design and test targets, not fixed requirements of this skill. The skill supports Godot 4.3 and later; newer APIs are gated at runtime.
 
@@ -26,9 +26,11 @@ Run every command from the skill root (`skills/godot-instinct-dev/`) unless a pa
 
 | Script | Usage | Purpose |
 | --- | --- | --- |
-| `godot_verify.py` (v7) | `python3 scripts/godot_verify.py <project> --strict --skip-headless --check-scripts` | Static rules (legacy APIs, broken `res://`, `.uid` orphans, `.tscn` references, God-files, RPC sender, HUD mouse traps). `--check-scripts` runs `godot --headless --check-only` on every `.gd` (v9). v11 adds Basis handedness, texture resolution and Label3D facing; `--skip-visual-checks` restores v6 behaviour. Add `--run-tests` or omit `--skip-headless` for a boot check. |
+| `godot_verify.py` (v8) | `python3 scripts/godot_verify.py <project> --strict --skip-headless --check-scripts [--proof-shot <png>] [--proof-bbox x,y,w,h]` | Static rules (legacy APIs, broken `res://`, `.uid` orphans, `.tscn` references, God-files, RPC sender, HUD mouse traps). `--check-scripts` runs `godot --headless --check-only` on every `.gd` (v9). v11 adds Basis handedness, texture resolution and Label3D facing; v12 adds build manifest, label readability, texture scale, missing material, light scope and gate determinism, plus `--proof-shot`. `--skip-visual-checks` restores v6 behaviour. Add `--run-tests` or omit `--skip-headless` for a boot check. |
+| `godot_lighting_audit.py` (v10) | `python3 scripts/godot_lighting_audit.py <project> --strict` | Tonemapper, glow threshold, light energy, pure-white lights, shadow budget, shadow bias (`.gd`), runtime light fade (`.gd`), rock roughness (`.gd`, `.tres`/`.tscn`, `.gdshader`). v10 labels every light finding `[scope: scene]` or `[scope: shot-rig]`; a capture-rig preset is an INFO note, never a warning. |
+| `godot_proof_crop.py` (v12) | `python3 scripts/godot_proof_crop.py <shot.png> [--bbox x,y,w,h] [--min-fill 0.60] [--json]` | Visual proof rule: the fixed object must fill at least 60 percent of the crop at native resolution. Measures an explicit object box, or estimates the subject as everything not connected to the border colour, and reports NOT ASSESSED when the estimate cannot be trusted. |
+| `godot_scene_model.py`, `godot_visual_checks.py` (v12) | imported by `godot_verify.py` and `godot_lighting_audit.py` | `.tscn`/`.tres` node tree and global transforms, and the six new checks as functions. Run them through `godot_verify.py`; they are not separate CLIs. |
 | `godot_logic_audit.py` (v9) | `python3 scripts/godot_logic_audit.py <project> --strict` (or `--high-only`) | Rules below. `--strict` fails on HIGH or MEDIUM. `--high-only` is the v8 gate. |
-| `godot_lighting_audit.py` (v9) | `python3 scripts/godot_lighting_audit.py <project> --strict` | Tonemapper, glow threshold, light energy, pure-white lights, shadow budget, shadow bias (`.gd`), runtime light fade (`.gd`), rock roughness (`.gd`, `.tres`/`.tscn`, `.gdshader`). |
 | `godot_perf_audit.py` (v9) | `python3 scripts/godot_perf_audit.py <project> --strict [--mesh-tri-budget 15000] [--instance-threshold 16] [--light-budget 24] [--particle-budget 1500] [--json]` | Static budgets: triangles in `.obj`/`.glb`/`.gltf`, un-instanced meshes, light and particle counts per scene, per-frame allocations in `_process`/`_physics_process`, unpooled audio players. |
 | `godot_economy_sim.py` (v9) | `python3 scripts/godot_economy_sim.py --config assets/economy/example_economy.json --seed 1337 --runs 500 --strict` | Seeded Monte Carlo of ore haul, carry slowdown, lamp fuel, and tier costs across layers 1-10. Flags dead tiers, snowballing roles, and stalled progression. Same seed gives the same digest. |
 | `godot_coop_qa.py` | `python3 scripts/godot_coop_qa.py <project> [--disconnect-marker "back to the menu"] [--kill-host-after N]` | Two real headless processes (host and client). Separates real crashes from harness SIGTERM (-15). Checks menu recovery. Not changed in v9. |
@@ -68,6 +70,20 @@ Comments and string contents are ignored, so `print("_items.erase(")` does not f
 | `TEXTURE_DYNAMIC_PATH` | WARN | A load argument is built at runtime (concatenation, format, variable). The string must already carry an extension; guard it with `FileAccess.file_exists()`. |
 | `RAW_TEX_NO_EXTENSION` | WARN | A `raw_tex()` argument carries no extension in the source. If it names a file, the fetch returns null; ignore it when the argument is a sampler uniform. |
 | `LABEL3D_DOUBLE_SIDED` | WARN | A `Label3D` in a `.tscn`, or one created in a `.gd`, does not set `double_sided = false`. The default true draws the text mirrored from behind. Use `rotation.y = PI` for a label that faces away from the approach. |
+| `BUILD_MANIFEST_COMMIT_MISMATCH` | ERROR | `RELEASE_HANDOVER.md` names a commit that is not git HEAD. The export came from another tree, so the build predates every commit after the named one. |
+| `BUILD_MANIFEST_NO_COMMIT` | ERROR | The handover exists but carries no commit hash. |
+| `BUILD_MANIFEST_MISSING` | WARN | No `RELEASE_HANDOVER.md` at the project root, so an export cannot be tied to a tree. |
+| `LABEL3D_DUPLICATE_POSITION` | WARN | Two `Label3D` nodes under the same parent sit within 0.05 m: the glyphs collide and read as one smear. |
+| `LABEL3D_MINIFIED` | WARN | `pixel_size * font_size` gives under ~14 px of on-screen glyph height at the scene camera's distance. Reports the implied pixel height, the camera, the distance and the `pixel_size` needed. |
+| `TEXTURE_SCALE_LOW` | WARN | A face shows under 1.5 texture repeats (`face_length / repeat_length`), which reads as a flat colour wash. |
+| `TEXTURE_SCALE_HIGH` | WARN | A face shows over 40 repeats, which reads as obvious tiling. |
+| `MATERIAL_MISSING` | WARN | A `MeshInstance3D` surface has no material: no `material_override`, no mesh `material`, no `surface_material_N`. |
+| `MATERIAL_FLAT` | WARN | A `StandardMaterial3D`/`ORMMaterial3D` with no `albedo_texture` and `vertex_color_use_as_albedo` off: one flat colour with no grain. |
+| `MATERIAL_UNSET_SAMPLER` | WARN | A `ShaderMaterial` leaves a sampler uniform declared by its shader unset, so the surface samples nothing. |
+| `VISUAL_PROOF_LOOSE` | ERROR | `--proof-shot` crop where the object covers under 60 percent of the frame. |
+| `LIGHT_SCOPE` | WARN / INFO | A light finding is labelled `[scope: scene]` (lights the player) or `[scope: shot-rig]` (never does). Energy over 8 is a warning only in the scene scope. |
+| `GATE_UNSEEDED` | ERROR | A gate script reads generated world state with no explicit seed, or calls `randomize()`: its answer changes run to run. |
+| `GATE_SEED_UNPRINTED` | WARN | The gate takes a seed but never prints it, so a failure cannot be reproduced. |
 
 ## Drop-In GDScript Templates (`assets/templates/`)
 
@@ -111,14 +127,14 @@ Comments and string contents are ignored, so `print("_items.erase(")` does not f
 | `capabilities.md` | This index |
 | `01`-`09` | As listed in `SKILL.md` |
 | `10-vfx-audio-and-game-feel-polish.md` (v9) | Hitstop (local frozen frame), progressive cracks, pitch-ramped hits, weight-scaled footsteps, cave audio, co-op pings, shared lantern glow, diegetic low-fuel cues, dust motes, polish checklist |
-| `11-visual-defect-forensics.md` (v11) | Read the pixel before changing anything: raycast the exact pixel and print the mesh, its scene path, its material and its albedo, and name the light. A chamber needs a ray shell. Three worked cases: the inside-out box, the null texture, the mirrored label. Co-op probes must assert the client is in-game; a machine with no GPU must never quote FPS. |
+| `11-visual-defect-forensics.md` (v12) | Read the pixel before changing anything: raycast the exact pixel and print the mesh, its scene path, its material and its albedo, and name the light. A chamber needs a ray shell. Worked cases: the inside-out box, the null texture, the mirrored label, the cream slab that was triplanar stretch. The proof rule (60 percent crop) and the determinism gate. Co-op probes must assert the client is in-game; a machine with no GPU must never quote FPS. |
 | `non-hero-scenarios.md` | ENet RPC, shaders, atomic saves, seeded regression |
 
 ## Tests (`tests/`)
 
 | Command | What it proves | Last result |
 | --- | --- | --- |
-| `python3 tests/run_visual_check_fixtures.py` (v11) | Each v11 check fires on a deliberately broken project and stays quiet on the clean twin | 8/8 PASS, no Godot binary needed |
+| `python3 tests/run_check_fixtures.py` (v12) | Every check, v11's three and the seven new ones, fires on a deliberately broken project and stays quiet on the clean twin; the lighting audit labels scope; proof crops pass and fail as they should | 22/22 PASS, no Godot binary needed |
 | `python3 -m unittest discover -s tests -p 'test_*.py'` | All fixture tests | 111 tests OK |
 | `python3 -m unittest discover -s tests -p 'test_godot_audits.py'` | Each v9 logic and lighting rule fires on a positive fixture and stays quiet on a negative one, plus a real Godot parse test (needs `GODOT_PATH`, otherwise one test is skipped) | 44 OK |
 | `python3 -m unittest discover -s tests -p 'test_perf_audit.py'` | Perf rules, GLB and OBJ triangle counting, CLI exit codes | 53 OK |
@@ -138,6 +154,15 @@ Comments and string contents are ignored, so `print("_items.erase(")` does not f
 Without a Godot binary, G1's parse step and G5 print `NOT ASSESSED` and never `PASS`. `--require-godot` turns that into a failure.
 
 ## Version History
+
+### v12
+- **Added:** six checks from one build day, in `godot_verify.py` v8 and `godot_visual_checks.py`: build manifest (handover commit against git HEAD), label readability (duplicate positions, minified glyphs), texture scale per face (under 1.5 or over 40 repeats), missing material (no material, flat StandardMaterial3D, unset sampler), light audit scope (`[scope: scene]` against `[scope: shot-rig]`), and gate determinism (a world gate must take, print and honour a seed). With `--proof-shot`, the visual proof rule is the tenth.
+- **Added:** `godot_proof_crop.py`, the 60 percent crop rule as a tool: an explicit object box or a border-connected estimate, with NOT ASSESSED when neither can be trusted.
+- **Changed:** `godot_lighting_audit.py` is v10 and no longer reports a capture-rig preset light (energy 18, 11) as a playable-scene warning.
+- **Added:** `godot_scene_model.py`, a `.tscn`/`.tres` reader with node paths and global transforms, shared by the checks that need positions rather than lines.
+- **Changed:** `references/11` gains case 9 (a smooth cream slab was triplanar stretch, not a missing material, with the cheapest-first check order), the proof rule and the determinism gate.
+- **Changed:** the fixture runner is `tests/run_check_fixtures.py`, covering all ten checks, both audits and the proof crops; `run_visual_check_fixtures.py` is retired.
+- **Not changed:** the logic, perf and economy audits, the shaders, and the templates.
 
 ### v11
 - **Added:** `godot_verify.py` v7 with three automatic checks: Basis handedness (negative, zero, undecidable, and cross-product order), texture resolution (missing extension, unresolved `res://`, relative path, dynamic path, `raw_tex` without an extension), and Label3D facing (`double_sided` unset or true). Each one names a file and a line.

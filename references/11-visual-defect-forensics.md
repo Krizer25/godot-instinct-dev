@@ -123,3 +123,55 @@ Write `FPS: NOT ASSESSED (no GPU)` in the Handover Card. Quote a frame rate only
 | Cause | The mechanism, in one sentence |
 | Fix | What changed, and which check now catches it |
 | Not assessed | Anything you could not measure, stated plainly |
+
+## 9. Case: a smooth cream slab with a hard edge (check triplanar stretch before a missing material)
+
+**Symptom.** A large flat surface reads as smooth, pale, untextured plastic under a lamp, with a hard edge against the floor. It looks exactly like an untextured `StandardMaterial3D` or a mesh with no material at all.
+
+**What it actually was.** Floor and ramp stone on a triplanar shader with `tex_scale` far too low: the texture repeated every ~6 m, so a 7 m face showed less than one repeat and read as one flat wash. Seen at a grazing angle the projection stretches further still, which is why a *floor* piece looks smoother than a *wall* piece of the same material.
+
+**Order of checks, cheapest first.**
+1. Ray the pixel and print the hit's material class. If it is the stone `ShaderMaterial`, a missing material is already ruled out; do not go looking for one.
+2. Print the effective material of every mesh whose `material_override` is not the shader: `material_override`, then `get_surface_override_material(0)`, then `mesh.surface_get_material(0)`. A prop can be untextured with an empty `material_override`, and a sweep that only reads `material_override` will miss it.
+3. Print the lights within 14 m of the hit with their energy and range. A surface "blown out" by a light nobody named is a real class of defect, but so is a normal lamp on a surface that has no grain.
+4. Only then look at the texture scale. If the repeat distance is larger than the face, the face cannot show grain, and the fix is the scale, not the colour.
+
+**Do not** darken the layer palette to compensate. In this case darkening two layers moved the pale surfaces barely at all and broke a contrast gate (camp-to-deep 2.12 against a 2.0 floor) that the palette had already been tuned to pass. A gate going red on a colour change is the gate telling you the palette was right.
+
+**The frame that settles it.** Re-shoot the same camera after the change. Grain visible on the big face = texture scale. No change = something else, and the material and light dumps are where the answer is.
+## 10. The proof rule: a fix is not verified until the crop is tight
+
+A frame where the object covers a fifth of the image proves nothing about the object, and that is how a still-broken fix gets reported as verified. The rule:
+
+**A visual fix counts as verified only when a crop of the fixed object, at native resolution, has the object filling at least 60 percent of the frame.**
+
+Native resolution, because a downscaled screenshot hides exactly the grain, the seam and the glyph smear you are trying to see. A tight crop, because at a fifth of the frame a missing texture, a stretched one and a flat one all look the same.
+
+`godot_proof_crop.py` measures it:
+
+```bash
+python3 scripts/godot_proof_crop.py shots/fixed_crate.png --bbox 420,180,980,700
+python3 scripts/godot_proof_crop.py shots/fixed_crate.png          # estimate from the backdrop
+python3 scripts/godot_verify.py <project> --proof-shot shots/fixed_crate.png --proof-bbox 420,180,980,700
+```
+
+With `--bbox` the coverage is exact: the object's box against the frame. Without it, the subject is everything not connected to the image border through the border colour, which works for a prop on a flat backdrop or a sky, and reports **NOT ASSESSED** when the frame is one flat colour or the subject merges into the backdrop. An estimate you cannot trust is reported as no measurement, never as a pass.
+
+Report the number in the Handover Card: "object covers 71 percent of the crop, 1440x900, no scaling". A crop under the floor is a failed proof, not a smaller pass.
+
+## 11. A gate that changes its answer is not a gate
+
+**Symptom.** `SKYTEST` passed with layer 1 delta 0.0067, and the same check failed at 0.0289 on the next run. Nothing in the game changed between them. A second test flaked once and passed every run after, and nobody could say which reading was true.
+
+**Cause.** The world generates from a seed, and the gate never passed one, so the world seeded itself. The threshold sits between the two readings, so the gate's answer depended on the seed of the run rather than on the code.
+
+**Why it costs more than the flake.** A gate whose answer moves cannot distinguish a regression from a different world. It trains everyone to re-run a red gate until it goes green, which is the point at which the whole suite stops meaning anything.
+
+**The rule.**
+
+1. Any test or audit that reads generated world state takes an explicit seed.
+2. It prints the seed, and every pass and fail line carries it: `seed=1337 FAIL layer1_delta 0.0289`.
+3. It refuses to run without a seed, loudly, rather than falling back to the clock. `randomize()` in a gate is the defect, not the default.
+4. Re-run a failure with the same seed before you touch the code. If it reproduces, it is a bug; if it does not, the seed was not pinned.
+
+`godot_verify.py` reports `GATE_UNSEEDED` (error) for a gate script that reads generated state with no seed or calls `randomize()`, and `GATE_SEED_UNPRINTED` (warning) when the seed is taken but never printed. Static text cannot prove the seed reaches the generator, so the runtime assertion stays yours to write.
