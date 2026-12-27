@@ -1,0 +1,261 @@
+{
+  "meta": {
+    "name": "Example Co-op Mining Game reference economy",
+    "notes": "Tier costs use team ore per session across adjacent progression bands; adjust coverage targets to the chosen game economy and playtest results."
+  },
+  "reference_speed_mps": 5.5,
+  "carry": {
+    "slow_factor": 0.45,
+    "max_slowdown": 0.6
+  },
+  "session": {
+    "minutes_per_session": 30,
+    "max_sessions": 40,
+    "lamp_fuel_capacity": 20,
+    "refuel_cost_ore": 4,
+    "refuel_minutes": 1.0
+  },
+  "layers": [
+    {
+      "depth": 1,
+      "vein_yield_mean": 10.0,
+      "vein_yield_spread": 0.3,
+      "trip_minutes": 2.0,
+      "fuel_burn_per_min": 0.3,
+      "ore_quota": 240
+    },
+    {
+      "depth": 2,
+      "vein_yield_mean": 10.5,
+      "vein_yield_spread": 0.3,
+      "trip_minutes": 2.2,
+      "fuel_burn_per_min": 0.34,
+      "ore_quota": 260
+    },
+    {
+      "depth": 3,
+      "vein_yield_mean": 11.5,
+      "vein_yield_spread": 0.3,
+      "trip_minutes": 2.4,
+      "fuel_burn_per_min": 0.38,
+      "ore_quota": 300
+    },
+    {
+      "depth": 4,
+      "vein_yield_mean": 12.0,
+      "vein_yield_spread": 0.3,
+      "trip_minutes": 2.6,
+      "fuel_burn_per_min": 0.42,
+      "ore_quota": 320
+    },
+    {
+      "depth": 5,
+      "vein_yield_mean": 12.5,
+      "vein_yield_spread": 0.32,
+      "trip_minutes": 2.8,
+      "fuel_burn_per_min": 0.46,
+      "ore_quota": 350
+    },
+    {
+      "depth": 6,
+      "vein_yield_mean": 13.0,
+      "vein_yield_spread": 0.32,
+      "trip_minutes": 3.0,
+      "fuel_burn_per_min": 0.5,
+      "ore_quota": 380
+    },
+    {
+      "depth": 7,
+      "vein_yield_mean": 13.5,
+      "vein_yield_spread": 0.34,
+      "trip_minutes": 3.2,
+      "fuel_burn_per_min": 0.56,
+      "ore_quota": 410
+    },
+    {
+      "depth": 8,
+      "vein_yield_mean": 14.0,
+      "vein_yield_spread": 0.34,
+      "trip_minutes": 3.4,
+      "fuel_burn_per_min": 0.62,
+      "ore_quota": 440
+    },
+    {
+      "depth": 9,
+      "vein_yield_mean": 14.5,
+      "vein_yield_spread": 0.36,
+      "trip_minutes": 3.6,
+      "fuel_burn_per_min": 0.68,
+      "ore_quota": 470
+    },
+    {
+      "depth": 10,
+      "vein_yield_mean": 15.0,
+      "vein_yield_spread": 0.36,
+      "trip_minutes": 3.8,
+      "fuel_burn_per_min": 0.75,
+      "ore_quota": 500
+    }
+  ],
+  "roles": [
+    {
+      "id": "digger",
+      "count": 1,
+      "capacity_base": 10,
+      "speed_base": 5.5,
+      "haul_rate": 1.0
+    },
+    {
+      "id": "hauler",
+      "count": 1,
+      "capacity_base": 16,
+      "speed_base": 5.0,
+      "haul_rate": 0.8
+    },
+    {
+      "id": "prospector",
+      "count": 1,
+      "capacity_base": 8,
+      "speed_base": 6.0,
+      "haul_rate": 1.1
+    },
+    {
+      "id": "fixer",
+      "count": 1,
+      "capacity_base": 12,
+      "speed_base": 5.2,
+      "haul_rate": 0.9
+    }
+  ],
+  "tiers": [
+    {
+      "id": "digger_pan",
+      "role": "digger",
+      "cost": 100,
+      "unlock_layer": 2,
+      "effects": {
+        "capacity_add": 2
+      }
+    },
+    {
+      "id": "hauler_sling",
+      "role": "hauler",
+      "cost": 100,
+      "unlock_layer": 2,
+      "effects": {
+        "capacity_add": 4
+      }
+    },
+    {
+      "id": "prospector_mount",
+      "role": "prospector",
+      "cost": 100,
+      "unlock_layer": 2,
+      "effects": {
+        "fuel_eff_mul": 1.15
+      }
+    },
+    {
+      "id": "fixer_brace_kit",
+      "role": "fixer",
+      "cost": 150,
+      "unlock_layer": 3,
+      "effects": {
+        "fuel_eff_mul": 1.1
+      }
+    },
+    {
+      "id": "shared_wick",
+      "role": "shared",
+      "cost": 150,
+      "unlock_layer": 3,
+      "effects": {
+        "fuel_eff_mul": 1.12
+      }
+    },
+    {
+      "id": "digger_carbide",
+      "role": "digger",
+      "cost": 160,
+      "unlock_layer": 4,
+      "effects": {
+        "speed_mul": 1.1
+      }
+    },
+    {
+      "id": "prospector_scanner",
+      "role": "prospector",
+      "cost": 160,
+      "unlock_layer": 4,
+      "effects": {
+        "speed_mul": 1.08,
+        "fuel_eff_mul": 1.05
+      }
+    },
+    {
+      "id": "hauler_harness",
+      "role": "hauler",
+      "cost": 165,
+      "unlock_layer": 5,
+      "effects": {
+        "speed_mul": 1.12
+      }
+    },
+    {
+      "id": "fixer_spare_wick",
+      "role": "fixer",
+      "cost": 165,
+      "unlock_layer": 5,
+      "effects": {
+        "capacity_add": 2
+      }
+    },
+    {
+      "id": "digger_drill",
+      "role": "digger",
+      "cost": 185,
+      "unlock_layer": 7,
+      "effects": {
+        "capacity_add": 2,
+        "speed_mul": 1.05
+      }
+    },
+    {
+      "id": "prospector_deep_scope",
+      "role": "prospector",
+      "cost": 185,
+      "unlock_layer": 7,
+      "effects": {
+        "fuel_eff_mul": 1.2
+      }
+    },
+    {
+      "id": "hauler_cradle",
+      "role": "hauler",
+      "cost": 180,
+      "unlock_layer": 8,
+      "effects": {
+        "capacity_add": 6
+      }
+    },
+    {
+      "id": "fixer_lift_relay",
+      "role": "fixer",
+      "cost": 180,
+      "unlock_layer": 8,
+      "effects": {
+        "speed_mul": 1.06,
+        "fuel_eff_mul": 1.1
+      }
+    },
+    {
+      "id": "shared_lift_shortcut",
+      "role": "shared",
+      "cost": 185,
+      "unlock_layer": 9,
+      "effects": {
+        "speed_mul": 1.08
+      }
+    }
+  ]
+}
