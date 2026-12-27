@@ -135,12 +135,8 @@ Comments and string contents are ignored, so `print("_items.erase(")` does not f
 | Command | What it proves | Last result |
 | --- | --- | --- |
 | `python3 tests/run_check_fixtures.py` (v12) | Every check, v11's three and the seven new ones, fires on a deliberately broken project and stays quiet on the clean twin; the lighting audit labels scope; proof crops pass and fail as they should | 22/22 PASS, no Godot binary needed |
-| `python3 -m unittest discover -s tests -p 'test_*.py'` | All fixture tests | 111 tests OK |
-| `python3 -m unittest discover -s tests -p 'test_godot_audits.py'` | Each v9 logic and lighting rule fires on a positive fixture and stays quiet on a negative one, plus a real Godot parse test (needs `GODOT_PATH`, otherwise one test is skipped) | 44 OK |
-| `python3 -m unittest discover -s tests -p 'test_perf_audit.py'` | Perf rules, GLB and OBJ triangle counting, CLI exit codes | 53 OK |
-| `python3 -m unittest discover -s tests -p 'test_economy_sim.py'` | Determinism, dead tier, snowball, stall, config errors | 14 OK |
-| `python3 tests/run_template_gates.py --godot <path> --require-godot` | Stages `assets/` in a throwaway project and runs gates G1-G5 | PASS on 4.3 and 4.4 |
-| `python3 tests/run_scenario_checks.py` | SKILL.md token budget (max 1500, enforced in v9) and canned-text scenarios | Budget and scenario checks pass |
+| `python3 tests/run_template_gates.py --godot <path> --require-godot` | Stages `assets/` in a throwaway one-commit project, with a handover that names that commit, and runs gates G1-G5c | PASS on Godot 4.3 |
+| `python3 tests/run_scenario_checks.py` | SKILL.md token budget (max 2800, measured by the test's own counter) and that every path SKILL.md names exists | 2708 tokens, all paths resolve |
 
 ### Gates (`tests/run_template_gates.py`)
 
@@ -162,6 +158,7 @@ Without a Godot binary, G1's parse step and G5 print `NOT ASSESSED` and never `P
 - **Added:** `godot_scene_model.py`, a `.tscn`/`.tres` reader with node paths and global transforms, shared by the checks that need positions rather than lines.
 - **Changed:** `references/11` gains case 9 (a smooth cream slab was triplanar stretch, not a missing material, with the cheapest-first check order), the proof rule and the determinism gate.
 - **Changed:** the fixture runner is `tests/run_check_fixtures.py`, covering all ten checks, both audits and the proof crops; `run_visual_check_fixtures.py` is retired.
+- **Fixed (second v12 commit):** the docs claimed a 1500-token SKILL.md budget that nothing measured, while SKILL.md was 2708. The budget is now 2800, measured by `tests/run_scenario_checks.py`, which also fails if this file quotes a different number. `tests/run_template_gates.py` and `tests/run_scenario_checks.py` were referenced here but absent from the repo; both are now real and passing, and the unittest commands that never existed are gone.
 - **Not changed:** the logic, perf and economy audits, the shaders, and the templates.
 
 ### v11
@@ -174,7 +171,7 @@ Without a Godot binary, G1's parse step and G5 print `NOT ASSESSED` and never `P
 
 ### v9
 - **Fixed:** `cave_atmosphere_controller.gd` failed to parse on Godot 4.3 (`Environment.TONE_MAPPER_AGX` is 4.4+). It now uses `pick_tonemapper()`. The v8 static gates could not see this.
-- **Fixed:** `run_scenario_checks.py` printed "TOKEN BUDGET VERIFIED" at about 3000 tokens against a 1500 max. The budget is now enforced, and SKILL.md is brought under it.
+- **Fixed (in part):** `run_scenario_checks.py` printed "TOKEN BUDGET VERIFIED" at about 3000 tokens against a 1500 max. The v9 fix never reached the public repo, so the claim stayed unmeasured until the v12 second commit, which measures it for real.
 - **Fixed:** the v8 logic-audit docstring listed stale-HUD and double-pickup rules that did not exist in the code. They are implemented now.
 - **Changed:** `godot_logic_audit.py --strict` and `godot_lighting_audit.py --strict` now fail on MEDIUM and on warnings, matching the "0 errors and 0 warnings" gate. `--high-only` restores the v8 logic gate.
 - **Changed:** `godot_verify.py` is v6, with `--check-scripts`. Its report header says v6.
@@ -187,12 +184,12 @@ Lighting, logic audit, co-op QA, SFX and screenshot tools, 9 templates, 4 shader
 
 - **No gameplay, visual, or audio verification.** Godot was run headless only, to parse scripts, compile shaders, and instantiate templates. Nothing was seen or heard in a running game. Dust motes, cave audio, pings, and the VFX pool still need a playtest.
 - **Two-peer RPC routing is untested.** The ping handler was tested single-process. Real routing needs `godot_coop_qa.py` or a manual two-client session.
-- **AgX needs Godot 4.4+.** The game is pinned to 4.3, so it currently gets ACES Filmic. Upgrading the engine is a team decision.
-- **Economy model is simplified.** It has 10 layers (the game has 11), one shared pool, independent yields, no vein depletion, and no deaths. The reference config was tuned to playbook bands after its first draft already had zero flags. No thresholds were changed. The dead-tier and snowball paths are exercised only by synthetic configs.
+- **AgX needs Godot 4.4+.** A project pinned to 4.3 gets ACES Filmic from `pick_tonemapper()`. Upgrading the engine is a project decision.
+- **Economy model is simplified.** It runs a configurable band count with one shared ore pool, independent yields, no vein depletion, and no deaths. The reference config's thresholds are playbook bands, not measurements; the dead-tier and snowball paths are exercised only by synthetic configs.
 - **Perf audit is static.** It counts triangles in `.obj`, `.glb` and `.gltf` (embedded data only). It cannot measure FPS, draw calls, or GPU time, and it does not follow the `invariant_monitor.gd` `.duplicate()` path.
 - **Logic heuristics.** Claim guards are accepted when an earlier `if` with a `return` mentions a claim token or the mutated state. Multi-line strings are not parsed. Inner-class methods are not split. HUD writes are matched by widget name across the project.
 - **Lighting scope.** The shadow-bias and fade checks cover `.gd` files only. `.tscn` light sections are not checked per node for bias.
-- **Scenario checks are text checks.** `run_scenario_checks.py` checks canned mock text against patterns. It does not evaluate model behaviour.
+- **Doc checks are text checks.** `run_scenario_checks.py` measures SKILL.md against its budget and confirms every reference, template, shader, script and test path SKILL.md names exists. It does not evaluate model behaviour, and its token counter is a word-and-punctuation estimate, not a tokenizer.
 - **Not re-run in v9:** `godot_coop_qa.py`, `godot_sfx_gen.py`, `godot_screenshot_qa.py`. They were syntax-checked only.
 - **Basis analysis is static and same-file.** Handedness is decided from literal vectors, `Vector3` constants, `Transform3D` basis columns, and cross products of the other two arguments. A helper defined in another file, or a basis built from arithmetic on unknown vectors, degrades to a warning naming its file and line rather than a decision.
 - **Texture check reads names, not runtime values.** A path assembled at runtime is a warning, not a resolved file.

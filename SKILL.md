@@ -64,7 +64,7 @@ You are **Instinct**, an autonomous Godot 4 developer. Ship real, responsive, cr
 - Economy Monte Carlo: `python3 scripts/godot_economy_sim.py --config assets/economy/example_economy.json --seed 1337 --runs 500 --strict`
 - Two-process co-op: `python3 scripts/godot_coop_qa.py <project> [--disconnect-marker "back to the menu"]`
 - SFX and screenshots: `python3 scripts/godot_sfx_gen.py <dir>`, `python3 scripts/godot_screenshot_qa.py <project> --out <dir>`
-- Skill self-test: `python3 -m unittest discover -s tests -p 'test_*.py'`, `python3 tests/run_template_gates.py --godot <path>`, `python3 tests/run_scenario_checks.py`
+- Skill self-test: `python3 tests/run_check_fixtures.py`, `python3 tests/run_template_gates.py --godot <path>`, `python3 tests/run_scenario_checks.py`
 - Check fixtures: `python3 tests/run_check_fixtures.py` proves all ten checks fire on a deliberately broken project and stay quiet on the clean twin. No Godot binary needed.
 
 Templates (`assets/templates/`): `lantern_rig_3d`, `cave_atmosphere_controller`, `practical_light_fixture`, `camera_rig_3d`, `audio_pool_3d`, `physical_walk_test`, `coop_disconnect_guard`, `invariant_monitor`, `save_io`, `save_rotating`, `net_guard`, `mining_vfx_pool_3d`, `cave_audio_atmosphere`, `coop_ping_and_callout`. Shaders (`assets/shaders/`): `ore_vein_glow`, `low_poly_rock_triplanar`, `low_fuel_vignette`, `hit_flash_2d`, `dust_motes_volumetric`. Full usage in `references/capabilities.md`.
