@@ -1,4 +1,4 @@
-# Capabilities Index: godot-instinct-dev (v9)
+# Capabilities Index: godot-instinct-dev (v11)
 
 Project-specific targets: choose these for the game being built. Examples include pinning a Godot 4.x version, selecting a renderer, setting a resolution and frame-rate target for the intended hardware, choosing a co-op player cap, and setting the number of cave layers. These are design and test targets, not fixed requirements of this skill. The skill supports Godot 4.3 and later; newer APIs are gated at runtime.
 
@@ -18,12 +18,15 @@ Run every command from the skill root (`skills/godot-instinct-dev/`) unless a pa
 | Lighting, AgX/ACES, shadows, rock materials | `scripts/godot_lighting_audit.py` | `references/09-3d-lighting-and-atmosphere-bible.md` |
 | Performance budgets | `scripts/godot_perf_audit.py` (v9) | `references/07-3d-coop-mining-playbook.md` |
 | Iteration, Handover Card | `SKILL.md` | `references/06-game-loop-and-visual-qa.md` |
+| A surface looks wrong: pale, untextured, mirrored | `references/11-visual-defect-forensics.md` | `scripts/godot_verify.py` |
+| Client acting for another player's body | `assets/templates/net_guard.gd` | `references/05-multiplayer-export-and-testing.md` |
+| Save corruption and recovery | `assets/templates/save_rotating.gd` | `references/02-godot4-pitfalls-and-never-list.md` |
 
 ## Executable Tools (`scripts/`)
 
 | Script | Usage | Purpose |
 | --- | --- | --- |
-| `godot_verify.py` (v6) | `python3 scripts/godot_verify.py <project> --strict --skip-headless --check-scripts` | Static rules (legacy APIs, broken `res://`, `.uid` orphans, `.tscn` references, God-files, RPC sender, HUD mouse traps). `--check-scripts` runs `godot --headless --check-only` on every `.gd` (v9). Add `--run-tests` or omit `--skip-headless` for a boot check. |
+| `godot_verify.py` (v7) | `python3 scripts/godot_verify.py <project> --strict --skip-headless --check-scripts` | Static rules (legacy APIs, broken `res://`, `.uid` orphans, `.tscn` references, God-files, RPC sender, HUD mouse traps). `--check-scripts` runs `godot --headless --check-only` on every `.gd` (v9). v11 adds Basis handedness, texture resolution and Label3D facing; `--skip-visual-checks` restores v6 behaviour. Add `--run-tests` or omit `--skip-headless` for a boot check. |
 | `godot_logic_audit.py` (v9) | `python3 scripts/godot_logic_audit.py <project> --strict` (or `--high-only`) | Rules below. `--strict` fails on HIGH or MEDIUM. `--high-only` is the v8 gate. |
 | `godot_lighting_audit.py` (v9) | `python3 scripts/godot_lighting_audit.py <project> --strict` | Tonemapper, glow threshold, light energy, pure-white lights, shadow budget, shadow bias (`.gd`), runtime light fade (`.gd`), rock roughness (`.gd`, `.tres`/`.tscn`, `.gdshader`). |
 | `godot_perf_audit.py` (v9) | `python3 scripts/godot_perf_audit.py <project> --strict [--mesh-tri-budget 15000] [--instance-threshold 16] [--light-budget 24] [--particle-budget 1500] [--json]` | Static budgets: triangles in `.obj`/`.glb`/`.gltf`, un-instanced meshes, light and particle counts per scene, per-frame allocations in `_process`/`_physics_process`, unpooled audio players. |
@@ -51,6 +54,21 @@ Run every command from the skill root (`skills/godot-instinct-dev/`) unless a pa
 
 Comments and string contents are ignored, so `print("_items.erase(")` does not fire. Files under `tests/` and `addons/` are skipped.
 
+### Visual-defect rules (`godot_verify.py`, v11)
+
+| Rule | Severity | Fires when |
+| --- | --- | --- |
+| `BASIS_DETERMINANT_NEGATIVE` | ERROR | A three-vector `Basis(a, b, c)`, or a same-file helper that builds one, has a negative determinant. The columns are left-handed: every face winds backwards and is culled from outside, so the box reads inside-out, flat and pale. |
+| `BASIS_DETERMINANT_ZERO` | ERROR | The determinant is 0: two columns are the same axis, or all three are coplanar. The mesh collapses and its normals are unusable. |
+| `BASIS_DETERMINANT_UNKNOWN` | WARN | The sign cannot be decided statically, e.g. three vectors with no known direction, or axes from different transforms. Names the file and line so a human looks, or asserts `determinant() > 0.0` at runtime. |
+| `BASIS_CROSS_ORDER` | ERROR | The third axis is the cross product of the other two and the order is inverted: `det(u, v, v x u) <= 0` for any two vectors. This is how the shipped VFX pool template was caught in v11. |
+| `TEXTURE_NO_EXTENSION` | ERROR | A `load()`/`preload()`/`raw_tex()` argument is a literal name with no extension. Neither appends one, so it returns null and the surface renders untextured. |
+| `TEXTURE_UNRESOLVED` | ERROR | A `res://` texture path does not exist in the project, in a `.gd` or a `.gdshader`. |
+| `TEXTURE_RELATIVE_PATH` | ERROR | A texture name with an extension but no `res://` or `user://` prefix. Godot only loads those two. |
+| `TEXTURE_DYNAMIC_PATH` | WARN | A load argument is built at runtime (concatenation, format, variable). The string must already carry an extension; guard it with `FileAccess.file_exists()`. |
+| `RAW_TEX_NO_EXTENSION` | WARN | A `raw_tex()` argument carries no extension in the source. If it names a file, the fetch returns null; ignore it when the argument is a sampler uniform. |
+| `LABEL3D_DOUBLE_SIDED` | WARN | A `Label3D` in a `.tscn`, or one created in a `.gd`, does not set `double_sided = false`. The default true draws the text mirrored from behind. Use `rotation.y = PI` for a label that faces away from the approach. |
+
 ## Drop-In GDScript Templates (`assets/templates/`)
 
 | Template | Usage | Notes |
@@ -64,6 +82,8 @@ Comments and string contents are ignored, so `print("_items.erase(")` does not f
 | `coop_disconnect_guard.gd` | Client-side autoload or node | Safe `server_disconnected` teardown and menu-return log line |
 | `invariant_monitor.gd` | Debug autoload | Runtime invariant checks and recent-action ring buffer |
 | `save_io.gd` | Save service | Atomic versioned JSON save and load |
+| `save_rotating.gd` (v11) | `RotatingSave`, static calls | Atomic write to a temp file, parse it back, rotate three backups, and recover from the newest good one with the damaged file kept aside as `<slot>.corrupt-<unix>` |
+| `net_guard.gd` (v11) | `NetGuard` node on the server world root | A client may only act for its own body. The transport sender id decides, never the pid in the payload: `allows(sender_id, claimed_body_id)`, `claim_once()` for one-per-round resources, `reset_run()` |
 | `mining_vfx_pool_3d.gd` (v9) | `MiningVfxPool3D` under the world root, call `spawn_impact()` or `spawn_vein_shatter()` | Zero per-hit allocation. One `MultiMeshInstance3D` for chips, pooled `GPUParticles3D` for dust and sparks, and a per-second rate cap. |
 | `cave_audio_atmosphere.gd` (v9) | `CaveAudioAtmosphere` node, call `set_chamber()` and `set_emitter_occlusion()` | Creates `CaveReverb` and `CaveDrone` buses at runtime. Reverb scales with chamber size and depth. Depth-band drones cross-fade. Ray-cast occlusion drops the low-pass cutoff. |
 | `coop_ping_and_callout.gd` (v9) | `CoopPingCallout` node, clients call `request_ping()` | Host-validated `s_request_ping` (is_server, sender id, kind, finite and bounds checks, cooldown, per-peer cap) and `c_spawn_ping` broadcast with dedupe, expiry, and `clear_all()` for reset. |
@@ -91,12 +111,14 @@ Comments and string contents are ignored, so `print("_items.erase(")` does not f
 | `capabilities.md` | This index |
 | `01`-`09` | As listed in `SKILL.md` |
 | `10-vfx-audio-and-game-feel-polish.md` (v9) | Hitstop (local frozen frame), progressive cracks, pitch-ramped hits, weight-scaled footsteps, cave audio, co-op pings, shared lantern glow, diegetic low-fuel cues, dust motes, polish checklist |
+| `11-visual-defect-forensics.md` (v11) | Read the pixel before changing anything: raycast the exact pixel and print the mesh, its scene path, its material and its albedo, and name the light. A chamber needs a ray shell. Three worked cases: the inside-out box, the null texture, the mirrored label. Co-op probes must assert the client is in-game; a machine with no GPU must never quote FPS. |
 | `non-hero-scenarios.md` | ENet RPC, shaders, atomic saves, seeded regression |
 
 ## Tests (`tests/`)
 
-| Command | What it proves | Result on v9 (Godot 4.3 set) |
+| Command | What it proves | Last result |
 | --- | --- | --- |
+| `python3 tests/run_visual_check_fixtures.py` (v11) | Each v11 check fires on a deliberately broken project and stays quiet on the clean twin | 8/8 PASS, no Godot binary needed |
 | `python3 -m unittest discover -s tests -p 'test_*.py'` | All fixture tests | 111 tests OK |
 | `python3 -m unittest discover -s tests -p 'test_godot_audits.py'` | Each v9 logic and lighting rule fires on a positive fixture and stays quiet on a negative one, plus a real Godot parse test (needs `GODOT_PATH`, otherwise one test is skipped) | 44 OK |
 | `python3 -m unittest discover -s tests -p 'test_perf_audit.py'` | Perf rules, GLB and OBJ triangle counting, CLI exit codes | 53 OK |
@@ -116,6 +138,14 @@ Comments and string contents are ignored, so `print("_items.erase(")` does not f
 Without a Godot binary, G1's parse step and G5 print `NOT ASSESSED` and never `PASS`. `--require-godot` turns that into a failure.
 
 ## Version History
+
+### v11
+- **Added:** `godot_verify.py` v7 with three automatic checks: Basis handedness (negative, zero, undecidable, and cross-product order), texture resolution (missing extension, unresolved `res://`, relative path, dynamic path, `raw_tex` without an extension), and Label3D facing (`double_sided` unset or true). Each one names a file and a line.
+- **Fixed:** `mining_vfx_pool_3d.gd` built `Basis(t, n, n.cross(t))`, whose determinant is -1. Every chip in the pool was inside-out. The new check found it on the first run against the shipped templates; the binormal is now `t.cross(n)`.
+- **Added:** `references/11-visual-defect-forensics.md`, `assets/templates/net_guard.gd`, `assets/templates/save_rotating.gd`.
+- **Added:** `tests/run_visual_check_fixtures.py`, a negative control that stages one deliberately broken project and one clean twin, then proves each new check fires on its defect and stays quiet on the fixed copy. No Godot binary needed.
+- **Changed:** SKILL.md survival rules 8-10 are the three checks, and Best Practice 8 is the pixel-first rule.
+- **Not changed:** `godot_logic_audit.py`, `godot_lighting_audit.py`, `godot_perf_audit.py`, `godot_economy_sim.py`, the shaders, and the other ten templates.
 
 ### v9
 - **Fixed:** `cave_atmosphere_controller.gd` failed to parse on Godot 4.3 (`Environment.TONE_MAPPER_AGX` is 4.4+). It now uses `pick_tonemapper()`. The v8 static gates could not see this.
@@ -139,3 +169,7 @@ Lighting, logic audit, co-op QA, SFX and screenshot tools, 9 templates, 4 shader
 - **Lighting scope.** The shadow-bias and fade checks cover `.gd` files only. `.tscn` light sections are not checked per node for bias.
 - **Scenario checks are text checks.** `run_scenario_checks.py` checks canned mock text against patterns. It does not evaluate model behaviour.
 - **Not re-run in v9:** `godot_coop_qa.py`, `godot_sfx_gen.py`, `godot_screenshot_qa.py`. They were syntax-checked only.
+- **Basis analysis is static and same-file.** Handedness is decided from literal vectors, `Vector3` constants, `Transform3D` basis columns, and cross products of the other two arguments. A helper defined in another file, or a basis built from arithmetic on unknown vectors, degrades to a warning naming its file and line rather than a decision.
+- **Texture check reads names, not runtime values.** A path assembled at runtime is a warning, not a resolved file.
+- **Label3D check is per node and per script.** It does not follow a `double_sided` set through a shared `LabelSettings` or a theme.
+- **`raw_tex` is treated as the project's raw texture fetch.** In Godot 4.3 the shader language has no built-in `raw_tex`; the check matches the call by name in `.gd` and `.gdshader` so it covers whatever loader a project uses. A sampler-uniform argument is a warning, not an error.

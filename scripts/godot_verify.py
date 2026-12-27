@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-godot_verify.py (v6) - Zero-dependency Godot 4 static auditor, .tscn validator, and headless runner.
+godot_verify.py (v7) - Zero-dependency Godot 4 static auditor, .tscn validator, and headless runner.
 
 Checks a Godot 4 project for:
 1. Forbidden Godot 3.x legacy APIs (KinematicBody, Spatial, File.new(), Directory.new(), TileMap, etc.).
@@ -15,9 +15,18 @@ Checks a Godot 4 project for:
    even when Godot exits with code 0.
 10. [v6] `--check-scripts`: real GDScript parse of every .gd via `godot --headless --check-only --script res://<file>`
    (needs GODOT_PATH or godot on PATH). Static rules cannot see parse errors; this can.
+11. [v7] Basis Handedness Guard: flags every `Basis(a, b, c)` (and every same-file helper that builds one) whose
+   determinant is negative, or cannot be decided statically. A negative determinant is an inside-out box: the faces
+   are culled from outside and the lighting reads flat and pale.
+12. [v7] Texture Reference Guard: flags texture names that cannot resolve to a real file, and every `load()`,
+   `preload()` or `raw_tex()` call whose argument carries no extension. Neither appends one, so the call returns
+   null and the surface renders untextured with no error.
+13. [v7] Label3D Facing Guard: warns on every Label3D that does not set `double_sided = false`. Godot defaults it to
+   true, which draws the text mirrored when seen from behind.
 
 Usage:
     python3 godot_verify.py <project_dir> [--strict] [--skip-headless] [--check-scripts] [--run-tests] [--max-lines 600]
+    python3 godot_verify.py <project_dir> --strict --skip-visual-checks   # v6 behaviour only
 """
 
 import argparse
@@ -240,6 +249,8 @@ def scan_res_paths(project_root: Path) -> List[str]:
                 subpath = match.group(1).rstrip(".,;:")
                 if "%" in subpath or "{" in subpath:
                     continue
+                if re.match(r'^\s*"\s*\+', line[match.end():]):
+                    continue  # path built by concatenation; the texture guard reports the risk
                 target = project_root / subpath
                 if not target.exists():
                     missing.append(f"[ERROR] {rel}:{idx}: Broken res:// path -> res://{subpath}")
@@ -258,6 +269,612 @@ def scan_orphan_uids(project_root: Path) -> List[str]:
             warnings.append(
                 f"[WARN] {rel}: Orphaned .uid sidecar file (missing companion `{companion.name}`). Remove or move with its asset."
             )
+    return warnings
+
+
+# ---------------------------------------------------------------------------
+# v7 visual-defect checks.
+#
+# These three exist because a real build passed thirty-one gates while the
+# screen still looked wrong: an inside-out box (negative Basis determinant),
+# a texture name that resolved to nothing, and a Label3D that read mirrored
+# from behind. Each check reports a file and a line, never a category.
+# ---------------------------------------------------------------------------
+
+IMAGE_EXTS: Tuple[str, ...] = (
+    ".png", ".jpg", ".jpeg", ".webp", ".svg", ".exr", ".hdr", ".tga", ".bmp",
+    ".dds", ".ktx", ".ktx2", ".res", ".tres", ".glb", ".gltf", ".obj",
+)
+TEXTURE_HINTS: Tuple[str, ...] = ("tex", "texture", "image", "img", "sprite", "icon", "albedo", "shader_param")
+
+VEC3_CONSTS = {
+    "Vector3.RIGHT": (1.0, 0.0, 0.0),
+    "Vector3.LEFT": (-1.0, 0.0, 0.0),
+    "Vector3.UP": (0.0, 1.0, 0.0),
+    "Vector3.DOWN": (0.0, -1.0, 0.0),
+    "Vector3.FORWARD": (0.0, 0.0, -1.0),
+    "Vector3.BACK": (0.0, 0.0, 1.0),
+    "Vector3.ZERO": (0.0, 0.0, 0.0),
+    "Vector3.ONE": (1.0, 1.0, 1.0),
+}
+
+FUNC_SIG_RE = re.compile(r"^(\s*)(?:static\s+)?func\s+([A-Za-z_]\w*)\s*\((.*)\)\s*(?:->[^:]*)?:\s*$")
+VAR_ASSIGN_RE = re.compile(r"^\s*(?:@onready\s+)?(?:var|const)\s+([A-Za-z_]\w*)\s*(?::\s*[A-Za-z0-9_\[\]]+\s*)?(?::=|=)\s*(.+)$")
+PLAIN_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(.+)$")
+IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
+BASIS_AXIS_RE = re.compile(r"^(.+?)\.basis\.([xyz])$")
+
+
+def _split_top_args(text: str) -> List[str]:
+    """Split a call's argument text on top-level commas, respecting strings and parens."""
+    args: List[str] = []
+    depth = 0
+    cur: List[str] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in "\"'":
+            q = ch
+            cur.append(ch)
+            i += 1
+            while i < len(text):
+                cur.append(text[i])
+                if text[i] == "\\" and i + 1 < len(text):
+                    cur.append(text[i + 1])
+                    i += 2
+                    continue
+                if text[i] == q:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            args.append("".join(cur).strip())
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail or args:
+        args.append(tail)
+    return args
+
+
+def _scan_calls(text: str, call_names: Set[str]) -> List[Tuple[str, str, int]]:
+    """Find calls to any of call_names, returning (name, argument text, line)."""
+    found: List[Tuple[str, str, int]] = []
+    i = 0
+    n = len(text)
+    line = 1
+    while i < n:
+        ch = text[i]
+        if ch == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch in "\"'":
+            q = ch
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == q:
+                    i += 1
+                    break
+                if text[i] == "\n":
+                    line += 1
+                i += 1
+            continue
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch.isalpha() or ch == "_":
+            start = i
+            while i < n and (text[i].isalnum() or text[i] == "_"):
+                i += 1
+            word = text[start:i]
+            j = i
+            while j < n and text[j] in " \t":
+                j += 1
+            if word in call_names and j < n and text[j] == "(":
+                depth = 0
+                k = j
+                while k < n:
+                    c = text[k]
+                    if c in "\"'":
+                        q = c
+                        k += 1
+                        while k < n:
+                            if text[k] == "\\":
+                                k += 2
+                                continue
+                            if text[k] == q:
+                                break
+                            k += 1
+                    elif c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    k += 1
+                found.append((word, text[j + 1:k], line))
+                i = k + 1
+                continue
+            continue
+        i += 1
+    return found
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text.strip())
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def _function_spans(lines: List[str]) -> List[Tuple[str, List[str], int, int]]:
+    """Return (name, params, first_line_index, last_line_index) for every func definition."""
+    spans: List[Tuple[str, List[str], int, int]] = []
+    for idx, raw in enumerate(lines):
+        m = FUNC_SIG_RE.match(raw)
+        if not m:
+            continue
+        indent = len(m.group(1))
+        params = []
+        for part in _split_top_args(m.group(3)):
+            name = part.split(":")[0].split("=")[0].strip()
+            if IDENT_RE.match(name):
+                params.append(name)
+        end = idx
+        j = idx + 1
+        while j < len(lines):
+            body = lines[j]
+            if body.strip() == "":
+                j += 1
+                continue
+            body_indent = len(body) - len(body.lstrip())
+            if body_indent <= indent:
+                break
+            end = j
+            j += 1
+        spans.append((m.group(2), params, idx, end))
+    return spans
+
+
+def _collect_env(lines: List[str], start: int, end: int, seed: dict) -> dict:
+    """Resolve local variable assignments to vector signatures inside one function."""
+    env = dict(seed)
+    for idx in range(start, end + 1):
+        stripped = lines[idx].strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = VAR_ASSIGN_RE.match(lines[idx]) or PLAIN_ASSIGN_RE.match(lines[idx])
+        if not m:
+            continue
+        name, expr = m.group(1), m.group(2).strip()
+        env[name] = _vec_sig(expr, env)
+    return env
+
+
+def _vec_sig(expr: str, env: dict) -> dict:
+    """Classify an expression as a numeric Vector3, a basis column, or unknown."""
+    e = expr.strip()
+    sign = 1.0
+    while e.startswith("-"):
+        sign = -sign
+        e = e[1:].strip()
+    while e.startswith("+"):
+        e = e[1:].strip()
+    while e.endswith(".normalized()"):
+        e = e[: -len(".normalized()")].strip()
+
+    m = re.fullmatch(r"Vector3\s*\(([^()]*)\)", e)
+    if m:
+        parts = _split_top_args(m.group(1))
+        if len(parts) == 3 and all(_is_number(p) for p in parts):
+            return {"kind": "num", "nums": tuple(sign * float(p) for p in parts)}
+        return {"kind": "unknown"}
+
+    if e in VEC3_CONSTS:
+        return {"kind": "num", "nums": tuple(sign * c for c in VEC3_CONSTS[e])}
+
+    m = BASIS_AXIS_RE.match(e)
+    if m:
+        return {"kind": "axis", "base": m.group(1).strip(), "axis": m.group(2), "sign": sign,
+                "key": f"{m.group(1).strip()}.basis.{m.group(2)}"}
+
+    m = re.fullmatch(r"(.+?)\.cross\((.+)\)", e)
+    if m:
+        return {"kind": "cross", "left": _vec_key(m.group(1)), "right": _vec_key(m.group(2)), "sign": sign,
+                "key": None}
+
+    if IDENT_RE.match(e):
+        sig = env.get(e)
+        if sig and sig.get("kind") == "num":
+            return {"kind": "num", "nums": tuple(sign * c for c in sig["nums"])}
+        if sig and sig.get("kind") == "axis":
+            return {"kind": "axis", "base": sig["base"], "axis": sig["axis"], "sign": sign * sig["sign"],
+                    "key": sig.get("key")}
+        if sig and sig.get("kind") == "cross":
+            return {"kind": "cross", "left": sig["left"], "right": sig["right"], "sign": sign * sig["sign"],
+                    "key": None}
+        if sig and sig.get("kind") == "unknown":
+            return {"kind": "unknown"}
+
+    return {"kind": "unknown"}
+
+
+def _vec_key(expr: str) -> str:
+    """Normalize an expression so `t` and `t.normalized()` compare equal."""
+    e = expr.strip()
+    while e.endswith(".normalized()"):
+        e = e[: -len(".normalized()")].strip()
+    return re.sub(r"\s+", "", e)
+
+
+def _cross_det(sigs: List[dict], texts: List[str]):
+    """Decide the determinant when one axis is the cross product of the other two.
+
+    det(P, Q, P x Q) = |P|^2|Q|^2 - (P.Q)^2, which is positive unless P and Q are
+    parallel, so the only thing left to settle is the order: (P, Q, P x Q) is the
+    right-handed triple and any odd permutation of it, or Q x P, flips the sign.
+    The identity holds for any two vectors, so the operands do not have to be axes.
+    """
+    for ci, cross in enumerate(sigs):
+        if cross.get("kind") != "cross":
+            continue
+        others = [i for i in range(3) if i != ci]
+        left, right = cross.get("left"), cross.get("right")
+        key_a, key_b = texts[others[0]], texts[others[1]]
+        if not key_a or not key_b or sorted([left, right]) != sorted([key_a, key_b]):
+            continue
+        p_idx = others[0] if key_a == left else others[1]
+        q_idx = others[1] if p_idx == others[0] else others[0]
+        letters = [0, 0, 0]
+        letters[p_idx] = 0
+        letters[q_idx] = 1
+        letters[ci] = 2
+        inversions = sum(1 for i in range(3) for j in range(i + 1, 3) if letters[i] > letters[j])
+        det = cross.get("sign", 1.0) * (-1.0 if inversions % 2 else 1.0)
+        return det, ""
+    return None
+
+
+def _perm_parity(axes: List[str]) -> float:
+    order = {"x": 0, "y": 1, "z": 2}
+    seq = [order[a] for a in axes]
+    inversions = sum(1 for i in range(3) for j in range(i + 1, 3) if seq[i] > seq[j])
+    return -1.0 if inversions % 2 else 1.0
+
+
+def _basis_det(sigs: List[dict], texts: List[str]):
+    """Return (determinant, reason); determinant is None when it cannot be decided statically."""
+    cross_result = _cross_det(sigs, texts)
+    if cross_result is not None:
+        return cross_result
+    if all(s.get("kind") == "num" for s in sigs):
+        a, b, c = (s["nums"] for s in sigs)
+        det = (
+            a[0] * (b[1] * c[2] - b[2] * c[1])
+            - a[1] * (b[0] * c[2] - b[2] * c[0])
+            + a[2] * (b[0] * c[1] - b[1] * c[0])
+        )
+        return det, "the three axes are coplanar"
+
+    if all(s.get("kind") == "axis" for s in sigs):
+        axes = [s["axis"] for s in sigs]
+        if len(set(axes)) < 3:
+            return 0.0, "two of the three axes are the same column"
+        sign = 1.0
+        for s in sigs:
+            sign *= s["sign"]
+        det = _perm_parity(axes) * sign
+        bases = {s["base"] for s in sigs}
+        if len(bases) == 1:
+            return det, ""
+        return None, "the axes come from different transforms"
+
+    return None, "at least one axis has no statically known direction"
+
+
+def _is_param_ref(expr: str, params: List[str]) -> bool:
+    bare = expr.strip()
+    while bare.startswith("-"):
+        bare = bare[1:].strip()
+    return bare in params
+
+
+def scan_basis_handedness(project_root: Path) -> Tuple[List[str], List[str]]:
+    """Flag every three-vector Basis() whose determinant can be negative."""
+    errors: List[str] = []
+    warnings: List[str] = []
+
+    for gd_file in sorted(project_root.rglob("*.gd")):
+        if ".godot" in gd_file.parts:
+            continue
+        rel = gd_file.relative_to(project_root)
+        text = gd_file.read_text(encoding="utf-8", errors="replace")
+        lines = text.splitlines()
+        spans = _function_spans(lines)
+        file_env: dict = {}
+
+        def def_line_of(fname: str) -> int:
+            for span in spans:
+                if span[0] == fname:
+                    return span[2] + 1
+            return 0
+
+        # Helpers that build a Basis out of their own three parameters.
+        builders: dict = {}
+        for name, params, first, last in spans:
+            body = "\n".join(lines[first:last + 1])
+            for _call, arg_text, _ln in _scan_calls(body, {"Basis"}):
+                args = _split_top_args(arg_text)
+                if len(args) != 3:
+                    continue
+                signs: List[Tuple[int, float]] = []
+                ok = True
+                for arg in args:
+                    bare = arg.strip()
+                    sign = 1.0
+                    while bare.startswith("-"):
+                        sign = -sign
+                        bare = bare[1:].strip()
+                    if bare not in params:
+                        ok = False
+                        break
+                    signs.append((params.index(bare), sign))
+                if ok:
+                    builders[name] = signs
+                    break
+
+        deferred: Set[str] = set()
+        decided: Set[str] = set()
+
+        for name, params, first, last in spans:
+            env = _collect_env(lines, first, last, file_env)
+            body = "\n".join(lines[first:last + 1])
+
+            for _call, arg_text, line_no in _scan_calls(body, {"Basis"}):
+                args = _split_top_args(arg_text)
+                if len(args) != 3:
+                    continue
+                if any(_is_number(a) for a in args):
+                    continue
+                if name in builders and all(_is_param_ref(a, params) for a in args):
+                    deferred.add(name)
+                    continue
+                sigs = [_vec_sig(a, env) for a in args]
+                det, reason = _basis_det(sigs, [_vec_key(a) for a in args])
+                abs_line = first + line_no
+                shown = ", ".join(a.strip() for a in args)
+                if det is None:
+                    warnings.append(
+                        f"[WARN] {rel}:{abs_line} (`Basis({shown})`): determinant sign cannot be decided statically "
+                        f"({reason}). Build it from a Transform3D basis, or assert `basis.determinant() > 0.0` "
+                        "once at runtime, because a negative determinant is an inside-out box."
+                    )
+                elif det < -1e-6:
+                    errors.append(
+                        f"[ERROR] {rel}:{abs_line} (`Basis({shown})`): negative determinant ({det:+.0f}). "
+                        "An odd number of the three axes is flipped, so the basis is inside-out: every face "
+                        "winds the wrong way, gets back-face culled from outside, and the lighting reads flat "
+                        "and pale. Swap two axes or drop the stray negation."
+                    )
+                elif abs(det) <= 1e-6:
+                    errors.append(
+                        f"[ERROR] {rel}:{abs_line} (`Basis({shown})`): determinant is 0 ({reason}). "
+                        "The basis is degenerate: the mesh collapses and its normals are unusable."
+                    )
+
+            for helper, signs in builders.items():
+                if helper == name:
+                    continue
+                for _call, arg_text, line_no in _scan_calls(body, {helper}):
+                    args = _split_top_args(arg_text)
+                    if len(args) != 3:
+                        continue
+                    sigs = []
+                    for param_index, sign in signs:
+                        sig = dict(_vec_sig(args[param_index], env))
+                        if sig.get("kind") == "axis":
+                            sig["sign"] = sig["sign"] * sign
+                        elif sig.get("kind") == "num":
+                            sig["nums"] = tuple(sign * c for c in sig["nums"])
+                        sigs.append(sig)
+                    det, reason = _basis_det(sigs, [_vec_key(a) for a in args])
+                    abs_line = first + line_no
+                    shown = ", ".join(a.strip() for a in args)
+                    if det is not None and det < -1e-6:
+                        decided.add(helper)
+                        errors.append(
+                            f"[ERROR] {rel}:{abs_line} (`{helper}({shown})`, which builds `Basis(...)` at line "
+                            f"{def_line_of(helper)}): negative determinant ({det:+.0f}). The helper returns an "
+                            "inside-out basis, so every face of the result is culled from outside and the lighting "
+                            "reads flat and pale. Swap two axes or drop the stray negation."
+                        )
+                    elif det is not None:
+                        decided.add(helper)
+                    else:
+                        warnings.append(
+                            f"[WARN] {rel}:{abs_line} (`{helper}({shown})`, which builds `Basis(...)` at line "
+                            f"{def_line_of(helper)}): determinant sign cannot be decided statically ({reason}). "
+                            "Assert `result.determinant() > 0.0` where it is used."
+                        )
+
+        for helper in sorted(deferred - decided):
+            warnings.append(
+                f"[WARN] {rel}:{def_line_of(helper)} (`{helper}`): builds a Basis from three vectors and no call "
+                "site in this file decides its handedness. Assert `result.determinant() > 0.0` where it is used."
+            )
+
+    return errors, warnings
+
+
+def scan_texture_references(project_root: Path) -> Tuple[List[str], List[str]]:
+    """Flag texture names that cannot resolve to a real file, and extension-less raw_tex/load calls."""
+    errors: List[str] = []
+    warnings: List[str] = []
+    load_names = {"load", "preload", "raw_tex", "load_texture", "Texture2D.load"}
+
+    for pattern in ("*.gd", "*.gdshader"):
+        for src in sorted(project_root.rglob(pattern)):
+            if ".godot" in src.parts:
+                continue
+            rel = src.relative_to(project_root)
+            is_shader = src.suffix == ".gdshader"
+            text = src.read_text(encoding="utf-8", errors="replace")
+
+            for call_name, arg_text, line_no in _scan_calls(text, load_names):
+                arg = arg_text.strip()
+                literal = None
+                m = re.fullmatch(r'"((?:[^"\\]|\\.)*)"', arg) or re.fullmatch(r"'((?:[^'\\]|\\.)*)'", arg)
+                if m:
+                    literal = m.group(1)
+
+                if literal is None:
+                    hint_zone = is_shader or call_name == "raw_tex" or any(h in arg.lower() for h in TEXTURE_HINTS)
+                    if call_name == "raw_tex":
+                        warnings.append(
+                            f"[WARN] {rel}:{line_no} (`raw_tex({arg})`): the argument carries no extension in the "
+                            "source, and raw_tex does not append one. If it names a file, the fetch returns null "
+                            "and the surface renders untextured; name the file in full or ignore this when the "
+                            "argument is a sampler uniform."
+                        )
+                    elif hint_zone and ("+" in arg or "%" in arg or IDENT_RE.match(arg) or "(" in arg):
+                        warnings.append(
+                            f"[WARN] {rel}:{line_no} (`{call_name}({arg})`): dynamic texture path. Godot does not "
+                            "append an extension, so the string must already carry one at runtime. Guard it with "
+                            "`FileAccess.file_exists()` and fall back to a visible placeholder, or the surface "
+                            "renders untextured and silent."
+                        )
+                    continue
+
+                if literal.startswith("user://"):
+                    continue
+                tail = literal.rsplit("/", 1)[-1]
+                has_ext = "." in tail
+                looks_like_name = call_name == "raw_tex" or any(h in literal.lower() for h in TEXTURE_HINTS)
+
+                if literal.startswith("res://"):
+                    if not has_ext:
+                        errors.append(
+                            f"[ERROR] {rel}:{line_no} (`{call_name}(\"{literal}\")`): no extension. "
+                            f"`{call_name}` does not append one, so this returns null and the surface renders "
+                            f"untextured. Write the full file name, e.g. \"{literal}.png\"."
+                        )
+                        continue
+                    if not (project_root / literal[len("res://"):]).exists():
+                        errors.append(
+                            f"[ERROR] {rel}:{line_no} (`{call_name}(\"{literal}\")`): {literal} does not exist in "
+                            "the project. The load returns null and the surface renders untextured instead of "
+                            "failing loudly."
+                        )
+                    continue
+
+                if not has_ext:
+                    errors.append(
+                        f"[ERROR] {rel}:{line_no} (`{call_name}(\"{literal}\")`): \"{literal}\" is a bare name with "
+                        "no extension and no res:// prefix. Godot's load()/raw_tex() do not append an extension, so "
+                        "this resolves to nothing and the surface renders untextured forever. Use "
+                        f"\"res://.../{literal}.png\"."
+                    )
+                elif looks_like_name and not literal.startswith(("res://", "user://")):
+                    errors.append(
+                        f"[ERROR] {rel}:{line_no} (`{call_name}(\"{literal}\")`): relative path. Godot only loads "
+                        "res:// or user:// paths, so this returns null."
+                    )
+
+    return errors, warnings
+
+
+def scan_label3d_facing(project_root: Path) -> List[str]:
+    """Warn on every Label3D that does not set double_sided = false."""
+    warnings: List[str] = []
+    node_re = re.compile(r'^\[node\s+name="([^"]+)"[^\]]*type="Label3D"')
+
+    for tscn_file in sorted(project_root.rglob("*.tscn")):
+        if ".godot" in tscn_file.parts:
+            continue
+        rel = tscn_file.relative_to(project_root)
+        lines = tscn_file.read_text(encoding="utf-8", errors="replace").splitlines()
+
+        cur_name = None
+        cur_line = 0
+        double_sided = None
+
+        def flush() -> None:
+            nonlocal cur_name, double_sided
+            if cur_name is None:
+                return
+            if double_sided is None or double_sided:
+                state = "is not set" if double_sided is None else "is true"
+                warnings.append(
+                    f"[WARN] {rel}:{cur_line} (Label3D `{cur_name}`): `double_sided` {state}. Godot defaults it to "
+                    "true, which draws the text mirrored when you look at it from behind. Set "
+                    "`double_sided = false`; if the label faces away from the approach, turn it with "
+                    "`rotation.y = PI` instead of leaving it double sided."
+                )
+            cur_name = None
+            double_sided = None
+
+        for idx, line in enumerate(lines, start=1):
+            stripped = line.strip()
+            if stripped.startswith("[node "):
+                flush()
+                m = node_re.match(stripped)
+                if m:
+                    cur_name = m.group(1)
+                    cur_line = idx
+                    double_sided = None
+            elif stripped.startswith("["):
+                flush()
+            elif cur_name is not None and stripped.startswith("double_sided"):
+                value = stripped.split("=", 1)[-1].strip()
+                double_sided = value.lower() != "false"
+        flush()
+
+    label_re = re.compile(r"\bLabel3D\b")
+    for gd_file in sorted(project_root.rglob("*.gd")):
+        if ".godot" in gd_file.parts:
+            continue
+        rel = gd_file.relative_to(project_root)
+        lines = gd_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        hit_line = None
+        for idx, line in enumerate(lines, start=1):
+            if line.strip().startswith("#"):
+                continue
+            if label_re.search(line):
+                hit_line = idx
+                break
+        if hit_line is None:
+            continue
+        body = "\n".join(lines)
+        if re.search(r"double_sided\s*=\s*false", body):
+            continue
+        if re.search(r"double_sided\s*=\s*true", body):
+            warnings.append(
+                f"[WARN] {rel}:{hit_line} (Label3D): `double_sided = true` is set explicitly. Text seen from behind "
+                "renders mirrored. Set it false and turn the label with `rotation.y = PI` if it must face away "
+                "from the approach."
+            )
+        else:
+            warnings.append(
+                f"[WARN] {rel}:{hit_line} (Label3D): this script creates or types a Label3D and never sets "
+                "`double_sided = false`. Godot defaults it to true, so the text reads mirrored from behind. "
+                "Set `double_sided = false`, and use `rotation.y = PI` for a label that faces away from the "
+                "approach."
+            )
+
     return warnings
 
 
@@ -308,9 +925,15 @@ def scan_script_parse(project_root: Path, godot_bin: str, timeout: int = 60) -> 
     return errors, checked
 
 
+def _error_key(line: str) -> str:
+    """Return the `path:line` prefix of a report entry, used to collapse duplicate reports."""
+    m = re.match(r"^\[[A-Z]+\]\s+([^:]+):(\d+)", line)
+    return f"{m.group(1)}:{m.group(2)}" if m else line
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Audit a Godot 4 project (v6): legacy APIs, broken res://, .tscn integrity, orphan .uid, God-files, RPC sender checks, UI mouse traps, parse checks, and headless checks."
+        description="Audit a Godot 4 project (v7): legacy APIs, broken res://, .tscn integrity, orphan .uid, God-files, RPC sender checks, UI mouse traps, Basis handedness, texture resolution, Label3D facing, parse checks, and headless checks."
     )
     parser.add_argument("project_dir", help="Path to Godot 4 project directory containing project.godot")
     parser.add_argument("--strict", action="store_true", help="Treat warnings as errors")
@@ -318,6 +941,7 @@ def main() -> int:
     parser.add_argument("--run-tests", action="store_true", help="Also execute res://tests/run_tests.gd via godot --headless if present")
     parser.add_argument("--check-scripts", action="store_true", help="Parse every .gd with godot --headless --check-only (needs GODOT_PATH or godot in PATH)")
     parser.add_argument("--max-lines", type=int, default=600, help="Warn if a production .gd file exceeds N lines (default: 600)")
+    parser.add_argument("--skip-visual-checks", action="store_true", help="Skip the v7 Basis handedness, texture resolution and Label3D facing checks")
     args = parser.parse_args()
 
     project_root = Path(args.project_dir).resolve()
@@ -327,9 +951,21 @@ def main() -> int:
 
     errors, warnings = scan_gdscript_files(project_root, max_lines=args.max_lines)
     errors.extend(scan_tscn_integrity(project_root))
-    errors.extend(scan_res_paths(project_root))
+    res_errors = scan_res_paths(project_root)
     warnings.extend(scan_orphan_uids(project_root))
     warnings.extend(scan_ui_mouse_traps(project_root))
+    if not args.skip_visual_checks:
+        basis_errors, basis_warnings = scan_basis_handedness(project_root)
+        tex_errors, tex_warnings = scan_texture_references(project_root)
+        # One line, one report: a missing texture already gets the specific null-texture message.
+        tex_keys = {_error_key(e) for e in tex_errors}
+        res_errors = [e for e in res_errors if _error_key(e) not in tex_keys]
+        errors.extend(basis_errors)
+        errors.extend(tex_errors)
+        warnings.extend(basis_warnings)
+        warnings.extend(tex_warnings)
+        warnings.extend(scan_label3d_facing(project_root))
+    errors.extend(res_errors)
 
     info_lines: List[str] = []
     if args.check_scripts:
@@ -356,7 +992,7 @@ def main() -> int:
                 )
                 (info_lines if t_ok else errors).append(t_msg)
 
-    print(f"=== Godot 4 Verification Report (v6): {project_root.name} ===")
+    print(f"=== Godot 4 Verification Report (v7): {project_root.name} ===")
     for e in errors:
         print(e)
     for w in warnings:

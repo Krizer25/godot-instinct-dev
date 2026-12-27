@@ -294,5 +294,6 @@ func _basis_from_normal(normal: Vector3) -> Basis:
 	if t.length_squared() < 0.0001:
 		t = Vector3.RIGHT.cross(n)
 	t = t.normalized()
-	var b: Vector3 = n.cross(t)
+	# Columns must stay right-handed: det(t, n, n.cross(t)) is -1, which culls every chip face.
+	var b: Vector3 = t.cross(n)
 	return Basis(t, n, b)
