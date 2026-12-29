@@ -378,6 +378,44 @@ def main() -> int:
         missing_code, missing_out = run([str(API_LOOKUP), "Node3D", "--index", str(tmp / "nope.json")])
         expect("a missing index is a usage error, not a fake answer", missing_code == 2, missing_out)
 
+        # The build path itself: a stub engine that refuses the with-docs flag and
+        # dumps the plain one, which is what a 4.3 binary is expected to do.
+        skill_copy = tmp / "skill_for_api" / "godot-instinct-dev"
+        (skill_copy / "scripts").mkdir(parents=True)
+        shutil.copy2(SCRIPTS / "godot_api_lookup.py", skill_copy / "scripts" / "godot_api_lookup.py")
+        (skill_copy / "fixture_api.json").write_text(json.dumps(API_FIXTURE), encoding="utf-8")
+        dump_stub = skill_copy / "stub_dump_engine.py"
+        dump_stub.write_text(
+            "#!/usr/bin/env python3\n"
+            "import shutil, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "if '--version' in args:\n"
+            "    print('4.3.stub.official.abc123')\n"
+            "    raise SystemExit(0)\n"
+            "if '--dump-extension-api-with-docs' in args:\n"
+            "    print('Error: unknown option --dump-extension-api-with-docs', file=sys.stderr)\n"
+            "    raise SystemExit(1)\n"
+            "shutil.copyfile(Path(__file__).with_name('fixture_api.json'), 'extension_api.json')\n"
+            "raise SystemExit(0)\n",
+            encoding="utf-8",
+        )
+        dump_stub.chmod(0o755)
+        build_code, build_out = run([str(skill_copy / "scripts" / "godot_api_lookup.py"),
+                                     "build", "--godot", str(dump_stub)])
+        print(build_out)
+        expect("build falls back to the plain dump when the docs flag is unknown",
+               build_code == 0 and "--dump-extension-api," in build_out and "4.3" in build_out, build_out)
+        cache_meta = skill_copy / ".godot-api" / "api-version.json"
+        expect("build stamps the index with the engine version", cache_meta.exists(), build_out)
+        if cache_meta.exists():
+            meta = json.loads(cache_meta.read_text(encoding="utf-8"))
+            expect("the stamp records which dump flag worked",
+                   meta.get("dump_flag") == "--dump-extension-api", json.dumps(meta))
+        cached_code, cached_out = run([str(skill_copy / "scripts" / "godot_api_lookup.py"), "Node3D.look_at"])
+        expect("the cached index answers a query without --index",
+               cached_code == 0 and "look_at(target: Vector3" in cached_out, cached_out)
+
         # ---- 5. skill lint
         print("\n=== skill lint ===")
         good = copy_skill(tmp / "skill_good" / "godot-instinct-dev")

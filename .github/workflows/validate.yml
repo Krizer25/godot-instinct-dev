@@ -59,9 +59,13 @@ jobs:
           mv Godot_v4.3-stable_linux.x86_64 godot
           chmod +x godot
           ./godot --version
-      - name: API index from the installed engine
-        run: python3 scripts/godot_api_lookup.py build --godot ./godot
+      # The compile pass runs first: it is the gate that matters most here, and it
+      # must not be blocked by a tool that only builds an index for convenience.
       - name: Compile every code block
         run: GODOT_PATH=./godot python3 tests/test_snippets.py --require-godot
       - name: Template gates
         run: python3 tests/run_template_gates.py --godot ./godot
+      - name: API index from the installed engine
+        run: python3 scripts/godot_api_lookup.py build --godot ./godot
+      - name: Query the index the engine just produced
+        run: python3 scripts/godot_api_lookup.py Node3D.look_at

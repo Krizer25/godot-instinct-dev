@@ -114,16 +114,34 @@ def short_version(version: str) -> str:
     return version
 
 
-def dump_api(godot_bin: str, workdir: Path, with_docs: bool) -> Optional[Path]:
-    """Run the dump in a scratch directory; the engine writes ./extension_api.json."""
-    cmd = [godot_bin, "--headless", "--path", str(workdir)]
-    cmd.append("--dump-extension-api-with-docs" if with_docs else "--dump-extension-api")
+PROBE_PROJECT = """config_version=5
+
+[application]
+config/name="API Dump Fixture"
+"""
+
+
+def dump_api(godot_bin: str, workdir: Path, with_docs: bool) -> Tuple[Optional[Path], str]:
+    """Run the dump in a scratch directory; the engine writes ./extension_api.json.
+
+    The directory gets a minimal project.godot first: a 4.3 binary told to open a
+    path with no project refuses before it dumps anything, which is how the first
+    CI run of this tool failed. The engine is run with its working directory set
+    to the scratch dir and no --path, and the dump is looked for in both places.
+    """
+    (workdir / "project.godot").write_text(PROBE_PROJECT, encoding="utf-8")
+    flag = "--dump-extension-api-with-docs" if with_docs else "--dump-extension-api"
+    cmd = [godot_bin, "--headless", flag]
     try:
-        subprocess.run(cmd, capture_output=True, text=True, timeout=180, cwd=str(workdir))
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    produced = workdir / "extension_api.json"
-    return produced if produced.exists() and produced.stat().st_size > 1024 else None
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, cwd=str(workdir))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"{flag}: {exc}"
+    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    for candidate in (workdir / "extension_api.json", Path.cwd() / "extension_api.json"):
+        if candidate.exists() and candidate.stat().st_size > 1024:
+            return candidate, output
+    tail = " | ".join(output.splitlines()[-4:]) or f"exit={proc.returncode}, no output"
+    return None, f"{flag}: no extension_api.json ({tail})"
 
 
 def build_index(godot_bin: str, cache: Path, with_docs: bool) -> Tuple[Path, Dict[str, object]]:
@@ -132,17 +150,22 @@ def build_index(godot_bin: str, cache: Path, with_docs: bool) -> Tuple[Path, Dic
     scratch = Path(tempfile.mkdtemp(prefix="godot-api-dump-"))
     used_flag = "none"
     dumped: Optional[Path] = None
+    attempts: List[str] = []
     try:
         if with_docs:
-            dumped = dump_api(godot_bin, scratch, with_docs=True)
+            dumped, note = dump_api(godot_bin, scratch, with_docs=True)
             if dumped is not None:
                 used_flag = "--dump-extension-api-with-docs"
+            else:
+                attempts.append(note)
         if dumped is None:
-            dumped = dump_api(godot_bin, scratch, with_docs=False)
+            dumped, note = dump_api(godot_bin, scratch, with_docs=False)
             if dumped is not None:
                 used_flag = "--dump-extension-api"
+            else:
+                attempts.append(note)
         if dumped is None:
-            raise RuntimeError("the engine produced no extension_api.json")
+            raise RuntimeError("the engine produced no extension_api.json: " + "; ".join(attempts))
         cache.mkdir(parents=True, exist_ok=True)
         target = cache / f"api-{short_version(version)}.json"
         shutil.copyfile(dumped, target)
