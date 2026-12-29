@@ -55,6 +55,7 @@ For every interactive mechanic (doors, pickups, crafting, refilling, placing bra
 Drop `assets/templates/invariant_monitor.gd` into your headless test harness (or debug build) to continuously verify invariants during seeded fuzz runs:
 
 ```gdscript
+# snippet: members monitor, players, run_won helpers all_players_dead
 monitor.register_invariant("fuel_in_bounds", func() -> String:
 	for p in players.values():
 		if p.fuel < 0.0 or p.fuel > p.max_fuel + 0.01:

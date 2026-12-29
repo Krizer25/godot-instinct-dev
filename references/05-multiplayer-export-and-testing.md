@@ -5,6 +5,7 @@
 - **Host-Authoritative Rule**: The server/host (`multiplayer.is_server()`) owns authoritative damage, economy, placements, drops, and win/loss checks. Clients send intent RPCs (`s_*`); server validates and broadcasts (`c_*`).
 - **Always Identify the Caller (Never Assume Host State)**:
   ```gdscript
+# snippet: stubs Player helpers _get_player_by_peer
   @rpc("any_peer", "call_local", "reliable")
   func s_place_brace(world_pos: Vector3) -> void:
   	if not multiplayer.is_server():

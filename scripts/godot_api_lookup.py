@@ -235,10 +235,9 @@ def format_csharp_args(args: List[Dict[str, object]]) -> str:
     parts = []
     for arg in args:
         cs = CSHARP_TYPES.get(str(arg.get("type", "Variant")), str(arg.get("type", "Variant")))
-        text = f"{cs} {arg.get('name', 'arg')}"
-        if arg.get("default_value") is not None:
-            text += " = default"
-        parts.append(text)
+        # The dump carries the GDScript default, not the C# one. Printing it here as
+        # `= default` would be an invented signature, so the C# line shows types only.
+        parts.append(f"{cs} {arg.get('name', 'arg')}")
     return ", ".join(parts)
 
 

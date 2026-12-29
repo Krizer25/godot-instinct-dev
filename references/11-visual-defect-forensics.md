@@ -14,6 +14,7 @@ Do not tune the look, and do not tint materials by category to tell things apart
 A probe that prints "the wall looks grey" has told you nothing you did not already see. A probe that prints `Crate_A | /root/World/C3/Props/Crate_A | ShaderMaterial res://rock.gdshader | albedo #8a7a68 | lit by OmniLight3D @2.4 m, energy 1.4, shadow on` has told you where to look.
 
 ```gdscript
+# snippet: skip fragment: a method of the forensics probe class, calling its private helpers
 func probe_pixel(px: Vector2) -> void:
 	var from: Vector3 = camera.project_ray_origin(px)
 	var dir: Vector3 = camera.project_ray_normal(px)
@@ -39,6 +40,7 @@ func probe_pixel(px: Vector2) -> void:
 One ray proves one pixel. A lighting test that samples a handful of points inside a room cannot tell you the room is closed: it never looks at the wall you are not facing. **A chamber needs a ray shell.** Cast N rays from the chamber centre on a Fibonacci sphere and require every one to hit geometry within the chamber radius. Any ray that escapes to infinity is a hole, and a hole is why a chamber reads bright when it should be dark.
 
 ```gdscript
+# snippet: skip fragment: a method of the forensics probe class, calling its private helpers
 func ray_shell(centre: Vector3, radius: float, rays: int) -> int:
 	var escapes: int = 0
 	for i in range(rays):
@@ -70,6 +72,7 @@ Report `escapes` as a number. Zero escapes is a closed chamber; anything else na
 **Fix.** Drop the negation, or swap two of the three axes. Then make it impossible to ship again: `godot_verify.py` now computes the determinant of every three-vector `Basis()` and fails on a negative one.
 
 ```gdscript
+# snippet: members right, up, fwd
 var basis: Basis = Basis(right, up, -fwd)
 assert(basis.determinant() > 0.0)  # a negative determinant is an inside-out box
 ```

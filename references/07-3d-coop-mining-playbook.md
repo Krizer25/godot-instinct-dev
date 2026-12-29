@@ -22,10 +22,10 @@ Keep network ownership unambiguous by naming convention:
   - First two lines MUST be:
     ```gdscript
     if not multiplayer.is_server():
-    	return
+        return
     var sender_id: int = multiplayer.get_remote_sender_id()
     if sender_id == 0:
-    	sender_id = multiplayer.get_unique_id()
+        sender_id = multiplayer.get_unique_id()
     ```
   - Always resolve the acting player's role, position, inventory, and cooldown from `players[sender_id]`, NEVER from local host state.
 - **`c_*` methods (`@rpc("authority", "call_local", "reliable")`)**: Host-to-all authoritative state broadcasts (`c_sync_vein_hp`, `c_sync_brace_placed`, `c_sync_player_fuel`).

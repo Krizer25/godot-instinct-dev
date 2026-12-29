@@ -19,11 +19,20 @@ Two passes, and the cheap one runs everywhere:
    a throwaway 4.3 project and is parsed with
    `godot --headless --path <proj> --check-only --script res://snippets/...`.
 
-Directives, in the first lines of a block:
+Directives, in the first lines of a block. One line may carry several, and each
+one states a fact about the excerpt rather than silencing the gate:
 
-    # snippet: skip <reason>   do not compile this block (and say why)
-    # snippet: 4.4+            needs a newer engine than the pin; skipped on 4.3
-    # snippet: full            already a complete script (default when it starts with `extends`)
+    # snippet: skip <reason>        do not compile this block (and say why)
+    # snippet: 4.4+                 needs a newer engine than the pin; skipped on 4.3
+    # snippet: full                 already a complete script (default when it starts with `extends`)
+    # snippet: extends Node3D       the class the excerpt belongs to
+    # snippet: members a, b         members the excerpt uses and the host class declares
+    # snippet: helpers f, g         the host class's helpers it calls (stubbed, not compiled)
+    # snippet: stubs EnemyStats     project types it mentions (a stub script satisfies the type)
+
+A fragment is wrapped as a class body when it holds something a function cannot
+(`func`, `signal`, `enum`, `class`, an annotation), and as a function body
+otherwise, indenting with whatever the block itself uses.
 
 Without a binary the compile pass prints one loud SKIP line per block and the
 run still checks the static pass; `--require-godot` turns that skip into a
@@ -65,12 +74,48 @@ DOC_DIRS = ["references"]
 
 LANGS = {"gdscript", "gd"}
 FENCE_RE = re.compile(r"^(\s*)```(\S*)\s*$")
-SKIP_RE = re.compile(r"#\s*snippet:\s*skip\b[:\s-]*(.*)", re.IGNORECASE)
-MINVER_RE = re.compile(r"#\s*snippet:\s*(\d+\.\d+)\+")
-FULL_RE = re.compile(r"#\s*snippet:\s*full\b", re.IGNORECASE)
+DIRECTIVE_RE = re.compile(r"^\s*#\s*snippet:\s*(.+)$", re.IGNORECASE)
+DIRECTIVE_KEYWORDS = r"((?:members?|stubs?|helpers?|extends|skip|full)(?![A-Za-z0-9_])|\d+\.\d+\+)"
 
-DECLARATIONS = ("const ", "signal ", "@export", "@onready", "@tool", "@rpc", "class ", "class_name",
-                "enum ", "var ", "func ", "static ", "extends ")
+# A block is a class body only when it holds something that cannot live inside a
+# function. A bare `var` plus statements is a function body: `var` is legal there,
+# and treating it as a class body is how a stray `assert` ends up at class level.
+CLASS_BODY = ("func ", "static func", "signal ", "enum ", "class ", "class_name", "extends ", "@")
+
+
+def parse_directives(code: str) -> Dict[str, object]:
+    """Read every `# snippet: ...` line in a block's first lines.
+
+    One line may carry several directives (`extends Node3D members lantern`), which
+    is why this splits on the keywords rather than matching each one from the start
+    of the line: a regex per keyword silently misses everything after the first.
+    """
+    parsed: Dict[str, object] = {"members": [], "stubs": [], "helpers": [],
+                                 "base": None, "skip": None, "full": False, "min_version": None}
+    for line in code.splitlines()[:4]:
+        match = DIRECTIVE_RE.match(line)
+        if not match:
+            continue
+        chunks = re.split(rf"\b{DIRECTIVE_KEYWORDS}", match.group(1), flags=re.IGNORECASE)
+        for index in range(1, len(chunks) - 1, 2):
+            keyword = chunks[index].lower()
+            value = chunks[index + 1].strip()
+            if keyword.startswith(("member", "stub", "helper")):
+                bucket = parsed["members" if keyword.startswith("member")
+                                 else "stubs" if keyword.startswith("stub") else "helpers"]
+                for name in re.split(r"[,\s]+", value):
+                    if name and name not in bucket:
+                        bucket.append(name)
+            elif keyword == "extends":
+                parsed["base"] = value.split()[0] if value.split() else None
+            elif keyword == "skip":
+                parsed["skip"] = value or "no reason given"
+            elif keyword == "full":
+                parsed["full"] = True
+            else:
+                parsed["min_version"] = keyword.rstrip("+")
+    return parsed
+
 
 PROJECT_GODOT = """config_version=5
 
@@ -86,6 +131,33 @@ renderer/rendering_method="forward_plus"
 """
 
 
+DIRECTIVE_LINE = re.compile(r"^\s*#\s*snippet:", re.IGNORECASE)
+
+
+def _strip_directives(code: str) -> str:
+    """Remove the directive comments and the common indent, so the block is its own code.
+
+    A directive line at column zero would otherwise defeat the dedent and, in a
+    class-body fragment, leave the first real line indented where the parser
+    expects a declaration.
+    """
+    lines = [line for line in code.splitlines() if not DIRECTIVE_LINE.match(line)]
+    indents = [len(line) - len(line.lstrip()) for line in lines if line.strip()]
+    cut = min(indents) if indents else 0
+    dedented = [line[cut:] if line.strip() else line for line in lines]
+    return "\n".join(dedented).strip("\n")
+
+
+def _directive_names(pattern: "re.Pattern[str]", head: str) -> List[str]:
+    """Names from a `# snippet: members a, b` style directive, in order, no duplicates."""
+    found: List[str] = []
+    for match in pattern.finditer(head):
+        for name in re.split(r"[,\s]+", match.group(1).strip()):
+            if name and name not in found:
+                found.append(name)
+    return found
+
+
 class Block:
     """One fenced gdscript block, with where it came from and how to treat it."""
 
@@ -94,9 +166,14 @@ class Block:
         self.line = line
         self.lang = lang
         self.code = code
-        self.skip_reason: Optional[str] = None
-        self.min_version: Optional[str] = None
-        self.forced_full = bool(FULL_RE.search(code[:400]))
+        directives = parse_directives(code)
+        self.skip_reason: Optional[str] = directives["skip"]
+        self.min_version: Optional[str] = directives["min_version"]
+        self.forced_full = bool(directives["full"])
+        self.members: List[str] = list(directives["members"])
+        self.stubs: List[str] = list(directives["stubs"])
+        self.helpers: List[str] = list(directives["helpers"])
+        self.base: Optional[str] = directives["base"]
         self.static_findings: List[Dict[str, object]] = []
         self.result = "pending"
         self.detail = ""
@@ -114,20 +191,41 @@ class Block:
         return self.where()
 
     def wrapped(self) -> str:
-        """The block as a standalone script: as-is when it declares itself, else wrapped."""
-        body = self.code.rstrip("\n")
+        """The block as a standalone script, with the context its directives declare.
+
+        A fragment in a reference is usually a slice of a larger class: it declares
+        members, calls the host class's helpers, or belongs to a CharacterBody3D. The
+        directives say which, so the block compiles as the thing it is an excerpt of
+        instead of being skipped.
+        """
+        body = _strip_directives(self.code)
         if self.forced_full or re.search(r"^extends\s+\w+", body, re.MULTILINE):
             return body + "\n"
-        first = ""
-        for line in body.splitlines():
-            stripped = line.strip()
-            if stripped and not stripped.startswith("#"):
-                first = stripped
-                break
-        if first.startswith(DECLARATIONS):
-            return "extends Node\n\n\n" + body + "\n"
-        indented = "\n".join(("\t" + line) if line.strip() else line for line in body.splitlines())
-        return "extends Node\n\n\nfunc _snippet() -> void:\n" + indented + "\n"
+        header = [f"extends {self.base or 'Node'}", ""]
+        for stub in self.stubs:
+            header.append(f'const {stub} = preload("res://stubs/{stub}.gd")')
+        for member in self.members:
+            header.append(f"var {member}")
+        for helper in self.helpers:
+            # The host class's own helper: the block's syntax is what is under test,
+            # not the helper's body, which lives in the script the excerpt came from.
+            header.append(f"func {helper}(_a = null, _b = null) -> Variant:")
+            header.append("\treturn null")
+        header.append("")
+        preamble = "\n".join(header) + "\n"
+        class_level = any(
+            line.startswith(CLASS_BODY) for line in body.splitlines() if line.strip()
+        )
+        if class_level:
+            return preamble + "\n" + body + "\n"
+        unit = "\t"
+        if not any(line.startswith("\t") for line in body.splitlines()) and \
+                any(line.startswith(" ") for line in body.splitlines()):
+            # Match the block's own indentation: a tab around space-indented lines is
+            # the mixed-indentation parse error this harness is supposed to catch.
+            unit = "    "
+        indented = "\n".join((unit + line) if line.strip() else line for line in body.splitlines())
+        return preamble + "\nfunc _snippet() -> void:\n" + indented + "\n"
 
 
 def docs_to_scan() -> List[Path]:
@@ -164,15 +262,7 @@ def extract_blocks(path: Path) -> List[Block]:
         index += 1
         if lang not in LANGS or not body:
             continue
-        block = Block(path, start + 1, lang, "\n".join(body))
-        head = "\n".join(body[:4])
-        skip = SKIP_RE.search(head)
-        if skip:
-            block.skip_reason = skip.group(1).strip() or "no reason given"
-        minver = MINVER_RE.search(head)
-        if minver:
-            block.min_version = minver.group(1)
-        blocks.append(block)
+        blocks.append(Block(path, start + 1, lang, "\n".join(body)))
     return blocks
 
 
@@ -224,6 +314,17 @@ def compile_pass(blocks: List[Block], engine: str, timeout: int) -> Tuple[List[s
     try:
         (scratch / "project.godot").write_text(PROJECT_GODOT, encoding="utf-8")
         (scratch / "snippets").mkdir()
+        (scratch / "stubs").mkdir()
+        # A snippet that preloads a shader from this package gets the real file, so
+        # the preload resolves instead of failing on a path the fixture never had.
+        shaders = SKILL_ROOT / "assets" / "shaders"
+        if shaders.is_dir():
+            shutil.copytree(shaders, scratch / "assets" / "shaders")
+        for block in pending:
+            for stub in block.stubs:
+                target = scratch / "stubs" / f"{stub}.gd"
+                if not target.exists():
+                    target.write_text(f"class_name {stub}\nextends Node\n", encoding="utf-8")
         for number, block in enumerate(pending, start=1):
             name = f"s{number:03d}.gd"
             target = scratch / "snippets" / name

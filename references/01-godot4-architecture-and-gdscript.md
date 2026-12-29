@@ -92,6 +92,7 @@ func apply_damage(amount: int) -> void:
 Godot caches `.tres` resources in memory and shares the same instance across every node that loads it. Whenever a runtime script mutates a Resource (upgrades, durability, runtime buffs), duplicate it in `_ready()`:
 
 ```gdscript
+# snippet: stubs EnemyStats
 @export var base_stats: EnemyStats
 var stats: EnemyStats
 

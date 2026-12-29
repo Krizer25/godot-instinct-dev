@@ -25,3 +25,6 @@ desktop.ini
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Engine API dumps built by scripts/godot_api_lookup.py build
+.godot-api/

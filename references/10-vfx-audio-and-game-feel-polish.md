@@ -37,6 +37,7 @@ Why it matters: a 60 ms freeze on the swing reads as weight, and everyone else k
 **Rule:** one material copy per vein, made once in `_ready()`. Map remaining health to `crack_progress` in `ore_vein_glow.gdshader` and to the chip burst strength in `MiningVfxPool3D`.
 
 ```gdscript
+# snippet: members mesh_instance, vfx
 var _vein_material: ShaderMaterial
 
 func _ready() -> void:
@@ -57,6 +58,7 @@ Drive it from the replicated HP value the host broadcasts (`c_*`), so no extra R
 **API:** `AudioPool3D.play_one_shot(streams: Array[AudioStream], world_pos: Vector3, pitch_min: float = 0.93, pitch_max: float = 1.07, volume_db: float = 0.0)`. There is no pitch multiplier. The ramp is passed as a narrow min/max window.
 
 ```gdscript
+# snippet: members audio_pool
 const PITCH_STEP: float = 0.035
 const PITCH_CAP: float = 1.30
 const STREAK_RESET_S: float = 0.9
@@ -83,6 +85,7 @@ Why it matters: consecutive hits climb in pitch, which tells the miner the rhyth
 **Rule:** each footstep is a one-shot from the pool, never a looping clip. The carry ratio sets the interval, volume and a low-pass on a `Footsteps` bus, so a full sack sounds heavier without a meter.
 
 ```gdscript
+# snippet: extends CharacterBody3D members audio_pool
 const STEP_INTERVAL_EMPTY_S: float = 0.42
 const STEP_INTERVAL_FULL_S: float = 0.66
 @export var step_streams: Array[AudioStream] = []
@@ -117,6 +120,7 @@ func _physics_process(delta: float) -> void:
 **Wiring:** call `set_chamber` on a chamber or layer change only.
 
 ```gdscript
+# snippet: stubs CaveAudioAtmosphere
 @onready var cave_audio: CaveAudioAtmosphere = $CaveAudio
 
 func on_chamber_changed(size_m: float, depth_layer: int) -> void:
@@ -129,6 +133,7 @@ Rules (a 3 m pocket and an 80 m hall should sound different, and rock should muf
 - **Muffling.** The drone low-pass drops to 900 Hz while a single ray from the active camera to `drone_anchor` hits rock on `occluder_mask`. For a teammate's voice or step, ray from `_physics_process` on a 4 Hz tick and call `set_emitter_occlusion`:
 
 ```gdscript
+# snippet: extends Node3D members teammate_sfx_source, teammate_sfx, cave_audio
 var _occl_timer_s: float = 0.0
 var _emitter_ray: PhysicsRayQueryParameters3D   # created once in _ready with PhysicsRayQueryParameters3D.create
 
@@ -151,6 +156,7 @@ func _physics_process(delta: float) -> void:
 ### 6a. Pings (Intent Only, Host Validates)
 
 ```gdscript
+# snippet: skip fragment: uses the CoopPingCallout template constants, which live in that script
 func _unhandled_input(event: InputEvent) -> void:
 	if _menu_open or _is_dead:
 		return
@@ -173,6 +179,7 @@ func _unhandled_input(event: InputEvent) -> void:
 A teammate's lantern is visible through replicated state alone: the remote rig follows the replicated fuel value, so no new RPC is needed. Shadows beyond 18 m are switched off to keep 8 players affordable.
 
 ```gdscript
+# snippet: extends Node3D members lantern, fuel_ratio, local_camera_pos
 var _shadows_on: bool = true
 
 func _process(_delta: float) -> void:
@@ -186,6 +193,7 @@ func _process(_delta: float) -> void:
 ### 6c. Diegetic Low-Fuel Cue
 
 ```gdscript
+# snippet: members lantern, vignette_material, sputter_streams, audio_pool
 const LOW_FUEL_RATIO: float = 0.22
 var _was_low: bool = false
 
