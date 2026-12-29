@@ -123,7 +123,7 @@ def markdown_files(root: Path) -> List[Path]:
     return [f for f in files if f.exists()]
 
 
-def check_frontmatter(root: Path, report: Report) -> None:
+def check_frontmatter(root: Path, report: Report, expect_name: Optional[str] = None) -> None:
     """frontmatter, name-matches-dir, description budget."""
     skill_md = root / "SKILL.md"
     if not skill_md.exists():
@@ -136,10 +136,12 @@ def check_frontmatter(root: Path, report: Report) -> None:
         return
     name = data.get("name", "")
     description = data.get("description", "")
+    wanted = expect_name or root.name
     if not name:
         report.error("frontmatter", "the header has no name")
-    elif name != root.name:
-        report.error("name-matches-dir", f"name {name!r} is not the directory name {root.name!r}")
+    elif name != wanted:
+        report.error("name-matches-dir", f"name {name!r} is not the directory name {wanted!r} "
+                                         f"(rename the directory, or lint a copy with --expect-name {name})")
     if not description:
         report.error("frontmatter", "the header has no description")
     else:
@@ -285,6 +287,7 @@ def check_assets(root: Path, report: Report) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Lint this skill: budget, links, contracts, and version markers.")
     parser.add_argument("--root", default=str(SKILL_ROOT), help="Skill directory (default: this repository)")
+    parser.add_argument("--expect-name", help="Directory name to expect, for linting a copy that was not cloned into the skill's own folder")
     parser.add_argument("--strict", action="store_true", help="Treat warnings as errors")
     parser.add_argument("--json", action="store_true", help="Machine-readable output")
     args = parser.parse_args()
@@ -295,7 +298,7 @@ def main() -> int:
         return 2
 
     report = Report()
-    check_frontmatter(root, report)
+    check_frontmatter(root, report, args.expect_name)
     check_skill_md_size(root, report)
     check_references_linked(root, report)
     check_links(root, report)
