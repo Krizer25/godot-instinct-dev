@@ -16,6 +16,9 @@ punctuation, so it errs on the strict side. It is a budget, not a billing meter.
 Run from the skill root:
 
     python3 tests/run_scenario_checks.py
+
+Usage:
+    python3 tests/run_scenario_checks.py
 """
 
 import re

@@ -58,6 +58,9 @@ EXIT CODES
 USAGE
   python3 godot_economy_sim.py --seed 1337 --runs 500
   python3 godot_economy_sim.py --config assets/economy/example_economy.json --json
+
+Usage:
+    python3 scripts/godot_economy_sim.py --config assets/economy/example_economy.json --seed 1337 --runs 500 --strict
 """
 
 from __future__ import annotations

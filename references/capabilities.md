@@ -159,6 +159,7 @@ Without a Godot binary, G1's parse step and G5 print `NOT ASSESSED` and never `P
 - **Changed:** `references/11` gains case 9 (a smooth cream slab was triplanar stretch, not a missing material, with the cheapest-first check order), the proof rule and the determinism gate.
 - **Changed:** the fixture runner is `tests/run_check_fixtures.py`, covering all ten checks, both audits and the proof crops; `run_visual_check_fixtures.py` is retired.
 - **Fixed (second v12 commit):** the docs claimed a 1500-token SKILL.md budget that nothing measured, while SKILL.md was 2708. The budget is now 2800, measured by `tests/run_scenario_checks.py`, which also fails if this file quotes a different number. `tests/run_template_gates.py` and `tests/run_scenario_checks.py` were referenced here but absent from the repo; both are now real and passing, and the unittest commands that never existed are gone.
+- **v13:** `text_report_probe.gd` prints the scene as JSON (nodes, Control rects, camera, lights, player height) so `godot_text_verify.py` can assert on it with no GPU. See `references/12`.
 - **Not changed:** the logic, perf and economy audits, the shaders, and the templates.
 
 ### v11
@@ -170,7 +171,7 @@ Without a Godot binary, G1's parse step and G5 print `NOT ASSESSED` and never `P
 - **Not changed:** `godot_logic_audit.py`, `godot_lighting_audit.py`, `godot_perf_audit.py`, `godot_economy_sim.py`, the shaders, and the other ten templates.
 
 ### v9
-- **Fixed:** `cave_atmosphere_controller.gd` failed to parse on Godot 4.3 (`Environment.TONE_MAPPER_AGX` is 4.4+). It now uses `pick_tonemapper()`. The v8 static gates could not see this.
+- **Fixed:** `cave_atmosphere_controller.gd` failed to parse on Godot 4.3 (`Environment.TONE_MAPPER_AGX` `[4.4+]` does not exist there). It now uses `pick_tonemapper()`. The v8 static gates could not see this.
 - **Fixed (in part):** `run_scenario_checks.py` printed "TOKEN BUDGET VERIFIED" at about 3000 tokens against a 1500 max. The v9 fix never reached the public repo, so the claim stayed unmeasured until the v12 second commit, which measures it for real.
 - **Fixed:** the v8 logic-audit docstring listed stale-HUD and double-pickup rules that did not exist in the code. They are implemented now.
 - **Changed:** `godot_logic_audit.py --strict` and `godot_lighting_audit.py --strict` now fail on MEDIUM and on warnings, matching the "0 errors and 0 warnings" gate. `--high-only` restores the v8 logic gate.
@@ -195,3 +196,23 @@ Lighting, logic audit, co-op QA, SFX and screenshot tools, 9 templates, 4 shader
 - **Texture check reads names, not runtime values.** A path assembled at runtime is a warning, not a resolved file.
 - **Label3D check is per node and per script.** It does not follow a `double_sided` set through a shared `LabelSettings` or a theme.
 - **`raw_tex` is treated as the project's raw texture fetch.** In Godot 4.3 the shader language has no built-in `raw_tex`; the check matches the call by name in `.gd` and `.gdshader` so it covers whatever loader a project uses. A sampler-uniform argument is a warning, not an error.
+
+## Full command lines (v13)
+
+- Static + real parse: `python3 scripts/godot_verify.py <project> --strict --skip-headless --check-scripts` (set `GODOT_PATH`). v9 runs the checks above and adds `--framebuffer-probe`: a proof crop taken on a box that cannot render is reported as not assessed, never passed (`--skip-visual-checks` restores v6).
+- Exact API: `python3 scripts/godot_api_lookup.py build` once per engine, then `python3 scripts/godot_api_lookup.py Node3D.look_at`, `--search look_at`, `Node3D --members`. Signature, defaults, deprecation flags, nearest names on a miss.
+- Version truth: `python3 scripts/godot_version_scan.py <project> --strict` hunts post-4.3 code (`Dictionary[` `[4.4+]`, `uid://` `[4.4+]`, AgX `[4.4+]`, `AreaLight3D` `[4.5+]`, `@abstract` `[4.5+]`, Jolt-as-builtin `[4.4+]`); `--md` also refuses an unmarked newer-engine mention in the prose.
+- Text verification: `python3 scripts/godot_text_verify.py --probe <project> [--expect /root/Main/HUD=CanvasLayer]`, and `python3 scripts/godot_framebuffer_probe.py` (PASS, BLANK or SKIP; SKIP is not a pass).
+- Visual proof crop: `python3 scripts/godot_proof_crop.py <shot.png> [--bbox x,y,w,h] [--min-fill 0.60]`, or `godot_verify.py <project> --proof-shot <shot.png>` to gate a whole run on it.
+- Logic, RPC race, reset_run: `python3 scripts/godot_logic_audit.py <project> --strict` (`--high-only` keeps the v8 gate)
+- Lighting: `python3 scripts/godot_lighting_audit.py <project> --strict`
+- Performance budgets: `python3 scripts/godot_perf_audit.py <project> --strict`
+- Economy Monte Carlo: `python3 scripts/godot_economy_sim.py --config assets/economy/example_economy.json --seed 1337 --runs 500 --strict`
+- Two-process co-op: `python3 scripts/godot_coop_qa.py <project> [--disconnect-marker "back to the menu"]`
+- SFX and screenshots: `python3 scripts/godot_sfx_gen.py <dir>`, `python3 scripts/godot_screenshot_qa.py <project> --out <dir>`
+- Skill self-test: `python3 tests/run_check_fixtures.py`, `python3 tests/run_template_gates.py --godot <path>`, `python3 tests/run_scenario_checks.py`, `python3 tests/run_v13_gate_fixtures.py`
+- Snippet compile gate: `python3 tests/test_snippets.py` parses every ```gdscript block in this package on a real engine and refuses an unmarked 4.4 example. `--self-test` proves it fails on a broken document.
+- Skill lint: `python3 tools/validate_skill.py` (budget, links, script usage blocks, session card, version markers). Trigger evals: `python3 scripts/run_trigger_evals.py --check`, then `--score` a recorded run.
+- Blind playtest: `python3 scripts/godot_playtest_kit.py stage . --out /tmp/playtest/g1`, then `brief`, `record`, `compare --strict` (`references/13`).
+- Visual score: `python3 scripts/godot_visual_score.py --score scores.json --min-total 72`, or `--compare before.json after.json` (`references/14`).
+- Check fixtures: `python3 tests/run_check_fixtures.py` proves every v12 check fires on a deliberately broken project and stays quiet on the clean twin. No Godot binary needed.

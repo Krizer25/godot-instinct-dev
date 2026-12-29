@@ -24,6 +24,12 @@ Each one exists because a build shipped a defect that every earlier gate passed:
 
 Every finding carries a file and a line, and every light finding says which
 scope it belongs to.
+
+Usage:
+    Imported, not run: `godot_verify.py` calls the check functions directly.
+
+        import godot_visual_checks as visual_checks
+        errors, warnings, infos = visual_checks.check_light_scope(project_root)
 """
 
 import math

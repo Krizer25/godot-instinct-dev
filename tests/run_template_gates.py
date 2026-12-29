@@ -19,6 +19,9 @@ Gates:
 Without a Godot binary G1's parse step and G5 print NOT ASSESSED and never PASS.
 `--require-godot` turns that into a failure, so a gate run can never quietly
 skip the half that needs the engine.
+
+Usage:
+    python3 tests/run_template_gates.py --godot /path/to/godot
 """
 
 import argparse

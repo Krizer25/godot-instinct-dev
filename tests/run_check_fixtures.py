@@ -12,6 +12,9 @@ Run from the skill root:
 
 No Godot binary is needed. These fixtures are only ever read by godot_verify.py
 and godot_lighting_audit.py's static checks, so no shader is compiled.
+
+Usage:
+    python3 tests/run_check_fixtures.py
 """
 
 import shutil

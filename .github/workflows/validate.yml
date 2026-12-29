@@ -1,0 +1,67 @@
+name: validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  offline-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # The cheap layers first: lint, then the checks that read files, then the
+      # gates that need an engine are skipped out loud rather than silently.
+      - name: Skill lint (budget, links, contracts, version markers)
+        run: python3 tools/validate_skill.py
+
+      - name: Session card budget
+        run: python3 tools/session_card.py
+
+      - name: Version markers in the prose
+        run: python3 scripts/godot_version_scan.py SKILL.md references SESSION_CARD.md ATTRIBUTION.md --md --strict
+
+      - name: v12 check fixtures
+        run: python3 tests/run_check_fixtures.py
+
+      - name: v13 gate fixtures
+        run: python3 tests/run_v13_gate_fixtures.py
+
+      - name: Snippet harness self-test and static pass
+        run: |
+          python3 tests/test_snippets.py --self-test
+          python3 tests/test_snippets.py
+
+      - name: Trigger eval set
+        run: python3 scripts/run_trigger_evals.py --check
+
+      - name: Scenario and doc checks
+        run: python3 tests/run_scenario_checks.py
+
+  with-engine:
+    # The compile pass and the template gates need a real Godot 4.3 binary. This
+    # job installs one; when the download fails the job fails, because a skipped
+    # compile pass is not a passing one.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Godot 4.3 (headless)
+        run: |
+          curl -sSLo godot.zip https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
+          unzip -q godot.zip
+          mv Godot_v4.3-stable_linux.x86_64 godot
+          chmod +x godot
+          ./godot --version
+      - name: API index from the installed engine
+        run: python3 scripts/godot_api_lookup.py build --godot ./godot
+      - name: Compile every code block
+        run: GODOT_PATH=./godot python3 tests/test_snippets.py --require-godot
+      - name: Template gates
+        run: python3 tests/run_template_gates.py --godot ./godot

@@ -9,6 +9,12 @@ the transforms, which is what this module builds.
 
 Nothing here renders or validates; it only turns text into nodes, resources and
 global transforms.
+
+Usage:
+    Imported, not run. From a check in this directory:
+
+        import godot_scene_model as sm
+        nodes = sm.load_scene(Path("scenes/main.tscn"))
 """
 
 import math

@@ -58,10 +58,10 @@ if not is_instance_valid(self) or not is_inside_tree():
 	return
 ```
 
-## 6. `res://` Paths and `.uid` Sidecar Hygiene (Godot 4.4+)
+## 6. `res://` Paths and `.uid` Sidecar Hygiene `[4.4+]`
 
-- Godot 4.4+ stores `.uid` sidecar files beside scripts and resources (`player.gd.uid`). Whenever you move, rename, or delete a file via shell/filesystem tools, move or delete its `.uid` file alongside it.
-- Never invent fake `uid://` strings when authoring `.tscn` or `.tres` files manually; omit `uid="..."` on hand-authored `ext_resource` lines so Godot assigns valid UIDs cleanly on import, and verify exact `path="res://..."` paths.
+- `[4.4+]` Godot 4.4+ stores `.uid` sidecar files beside scripts and resources (`player.gd.uid`). Whenever you move, rename, or delete a file via shell/filesystem tools, move or delete its `.uid` file alongside it. On 4.3 there is no sidecar to move, so `scripts/godot_version_scan.py` fails on one: it is a 4.4 artifact.
+- `[4.4+]` Never invent fake `uid://` strings when authoring `.tscn` or `.tres` files manually; omit `uid="..."` on hand-authored `ext_resource` lines so Godot assigns valid UIDs cleanly on import, and verify exact `path="res://..."` paths.
 - Run `python3 scripts/godot_verify.py . --strict` immediately after any file move or scene edit.
 
 ## 7. Performance Traps

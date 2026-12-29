@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-godot_verify.py (v8) - Zero-dependency Godot 4 static auditor, .tscn validator, and headless runner.
+godot_verify.py (v9) - Zero-dependency Godot 4 static auditor, .tscn validator, and headless runner.
 
 Checks a Godot 4 project for:
 1. Forbidden Godot 3.x legacy APIs (KinematicBody, Spatial, File.new(), Directory.new(), TileMap, etc.).
@@ -40,6 +40,12 @@ v8 adds the six checks that a real build earned the hard way (see godot_visual_c
 20. Determinism Guard: a gate script that reads generated world state must take an explicit seed, print it, and
    refuse to run without one. `randomize()` or no seed at all makes the gate answer differently run to run.
 
+v9 adds one rule and one option:
+21. Framebuffer Probe (--framebuffer-probe): before a --proof-shot is believed, render a 64x64 two-colour
+   fixture and read it. A box with no GPU writes a flat frame and reports success, and every screenshot gate
+   downstream then passes on an empty image. The probe says PASS, BLANK or SKIP, and a proof taken on a BLANK
+   or SKIP box is reported as not assessed instead of passed.
+
 Usage:
     python3 godot_verify.py <project_dir> [--strict] [--skip-headless] [--check-scripts] [--run-tests] [--max-lines 600]
     python3 godot_verify.py <project_dir> --proof-shot shots/fixed_crate.png [--proof-bbox x,y,w,h]
@@ -56,6 +62,7 @@ from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import godot_framebuffer_probe as framebuffer_probe  # noqa: E402
 import godot_proof_crop as proof_crop  # noqa: E402
 import godot_visual_checks as visual_checks  # noqa: E402
 
@@ -954,7 +961,7 @@ def _error_key(line: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Audit a Godot 4 project (v8): legacy APIs, broken res://, .tscn integrity, orphan .uid, God-files, RPC sender checks, UI mouse traps, Basis handedness, texture resolution, Label3D facing, build manifest, label readability, texture scale, missing materials, visual proof crops, light scope, gate determinism, parse checks, and headless checks."
+        description="Audit a Godot 4 project (v9): legacy APIs, broken res://, .tscn integrity, orphan .uid, God-files, RPC sender checks, UI mouse traps, Basis handedness, texture resolution, Label3D facing, build manifest, label readability, texture scale, missing materials, visual proof crops, light scope, gate determinism, parse checks, and headless checks."
     )
     parser.add_argument("project_dir", help="Path to Godot 4 project directory containing project.godot")
     parser.add_argument("--strict", action="store_true", help="Treat warnings as errors")
@@ -966,6 +973,7 @@ def main() -> int:
     parser.add_argument("--proof-shot", help="Screenshot of the fixed object; fails unless the object fills at least --proof-min-fill of the frame (v8 visual proof rule)")
     parser.add_argument("--proof-bbox", help="Object box in the proof screenshot, as x,y,w,h pixels; omit to estimate from the backdrop")
     parser.add_argument("--proof-min-fill", type=float, default=0.60, help="Minimum object coverage of a proof crop (default 0.60)")
+    parser.add_argument("--framebuffer-probe", action="store_true", help="Before trusting --proof-shot, prove this box can render (a flat frame is not a proof)")
     args = parser.parse_args()
     args.proof_bbox_tuple = None
     if args.proof_bbox:
@@ -1017,15 +1025,32 @@ def main() -> int:
     info_lines.extend(v12_infos)
 
     if args.proof_shot:
+        probe_state = None
+        if args.framebuffer_probe:
+            probe_engine = os.environ.get("GODOT_PATH") or shutil.which("godot") or shutil.which("godot4")
+            if probe_engine:
+                probe_state = framebuffer_probe.probe(probe_engine, timeout=60)
+            else:
+                probe_state = {"verdict": "SKIP", "reason": "no Godot binary to render with"}
+            info_lines.append(f"[{probe_state['verdict']}] Framebuffer probe: {probe_state['reason']}")
         try:
-            report = proof_crop.measure_coverage(
-                Path(args.proof_shot), args.proof_bbox_tuple, args.proof_min_fill
-            )
-            line = proof_crop.format_line(report)
+            if probe_state is not None and probe_state["verdict"] != "PASS":
+                # A proof crop on a box that cannot render proves nothing about the game.
+                errors.append(f"[ERROR] Visual proof crop {args.proof_shot}: not assessed, because this box "
+                              f"cannot render (framebuffer probe {probe_state['verdict']}). "
+                              f"Fix the display/GPU and take the shot again.")
+                report = {"ok": False}
+                line = ""
+            else:
+                report = proof_crop.measure_coverage(
+                    Path(args.proof_shot), args.proof_bbox_tuple, args.proof_min_fill
+                )
+                line = proof_crop.format_line(report)
         except (OSError, proof_crop.PngError) as exc:
             report = {"ok": False}
             line = f"[ERROR] Visual proof crop {args.proof_shot}: {exc}"
-        (info_lines if report.get("ok") is True else errors).append(line)
+        if line:
+            (info_lines if report.get("ok") is True else errors).append(line)
     if args.check_scripts:
         godot_for_parse = os.environ.get("GODOT_PATH") or shutil.which("godot") or shutil.which("godot4")
         if not godot_for_parse:
@@ -1050,7 +1075,7 @@ def main() -> int:
                 )
                 (info_lines if t_ok else errors).append(t_msg)
 
-    print(f"=== Godot 4 Verification Report (v8): {project_root.name} ===")
+    print(f"=== Godot 4 Verification Report (v9): {project_root.name} ===")
     for e in errors:
         print(e)
     for w in warnings:
