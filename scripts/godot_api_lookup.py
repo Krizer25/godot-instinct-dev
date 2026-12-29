@@ -92,7 +92,10 @@ def find_engine(explicit: Optional[str]) -> Optional[str]:
     """Resolve the Godot binary: --godot, then GODOT_PATH, then PATH."""
     for candidate in (explicit, os.environ.get("GODOT_PATH"), shutil.which("godot"), shutil.which("godot4")):
         if candidate and Path(candidate).exists():
-            return str(candidate)
+            # Absolute, always: the dump runs with its working directory set to a
+            # scratch folder, and `./godot` does not exist there. That is exactly how
+            # the CI step failed while the same command worked by hand.
+            return str(Path(candidate).resolve())
     return None
 
 
@@ -146,6 +149,7 @@ def dump_api(godot_bin: str, workdir: Path, with_docs: bool) -> Tuple[Optional[P
 
 def build_index(godot_bin: str, cache: Path, with_docs: bool) -> Tuple[Path, Dict[str, object]]:
     """Dump, probe the docs flag, and store the index with a version stamp."""
+    godot_bin = str(Path(godot_bin).resolve())
     version = engine_version(godot_bin)
     scratch = Path(tempfile.mkdtemp(prefix="godot-api-dump-"))
     used_flag = "none"

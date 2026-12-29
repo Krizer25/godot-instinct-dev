@@ -25,6 +25,7 @@ Usage:
 """
 
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -415,6 +416,15 @@ def main() -> int:
         cached_code, cached_out = run([str(skill_copy / "scripts" / "godot_api_lookup.py"), "Node3D.look_at"])
         expect("the cached index answers a query without --index",
                cached_code == 0 and "look_at(target: Vector3" in cached_out, cached_out)
+
+        # The same build with a relative --godot: the dump runs from a scratch
+        # directory, so a relative binary path must be resolved first or the engine
+        # is simply not there. That was a real CI failure.
+        relative_engine = os.path.relpath(str(dump_stub), str(Path.cwd()))
+        relative_code, relative_out = run([str(skill_copy / "scripts" / "godot_api_lookup.py"),
+                                          "build", "--godot", relative_engine])
+        expect("a relative --godot path still builds the index",
+               relative_code == 0 and "API index" in relative_out, relative_out)
 
         # ---- 5. skill lint
         print("\n=== skill lint ===")
